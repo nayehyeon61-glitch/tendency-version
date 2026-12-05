@@ -19,7 +19,7 @@
 #   bash gnn/run_best_plus.sh                        # everything (gnif+ first when it is not done)
 #   CONTROL=1 bash gnn/run_best_plus.sh              # also the control gnpc
 #   STEPS="gnp msf_gnp" bash gnn/run_best_plus.sh    # some steps (gnif gnp msf_gnp gnph gnpc score msf)
-#   HOT_MEM_KB=16 bash gnn/run_best_plus.sh          # GPU memory: rollout days x batch chunk <= 16 (same loss)
+#   HOT_MEM_KB=16 bash gnn/run_best_plus.sh          # GPU memory: rollout days x batch chunk <= 16 (the same step)
 #   DRYRUN=1 / SMOKE=1 as in run_gnif_plus.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

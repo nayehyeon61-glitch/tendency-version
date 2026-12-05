@@ -12,8 +12,10 @@ After the model's 10-day rollout, outside the model (nothing is fed back):
     4. inverse rfft + climatology = the final forecast, scored on the test year's ICs (gnn_tend.score's metrics)
 Arms <tag>_msf_uni (one weight pair per lead and channel), _band (+ latitude band), _scale (+ group), _sb (band x
 group: the one used), _sbf (band x group, the model alone: the damping without the core).
-It also writes the effective resolution of the test year (eff_res: rho of the model, the core and the blend per
-lead and group; the truth's variance per group): gnn_hot.py's loss weights come from the run on gnp.
+It also writes the effective resolution (rho of the model, the core and the blend per lead and group; the truth's
+variance per group) of the validation year (eff_res_val: gnn_hot.py's loss weights come from the run on gnp) and of
+the test year (eff_res, the report). The 5.625 deg experiment took the loss weights from the test year's table; here
+they come from the validation year, so that no statistic of the test year reaches a training.
 
 The fields are never held whole (a 1.5 deg year of 10-day rollouts is tens of GB): the validation year goes into
 the sums of the spectra's cross products batch by batch, the test year is blended and scored batch by batch.
@@ -163,6 +165,38 @@ def main():
         return torch.einsum("lcbgm,rb,kg->lcrkm", wt, Rb, Kg), wt
 
     W = {arm: fit(SS, *cfg) for arm, cfg in ARMS.items()}
+
+    # the effective resolution: rho per lead and group (all ICs, rows, coefficients of the group) of the model, the
+    # core alone and the blend; the truth's variance share per group. On the validation year (eff_res_val: the
+    # source of gnn_hot's loss weights, so that no statistic of the test year reaches a training) and on the test
+    # year (eff_res, the report).
+    Rg, Kg = maps(nlat, nk, grp, False, True)
+    Ra, Ka = maps(nlat, nk, grp, False, False)
+    i65 = list(S65)
+    names = list(gt.contract.CHANNEL_NAMES)
+    iz = names.index("z500")
+    nats = lambda r: (-0.5 * torch.log1p(-r.clamp(0, 0.999999) ** 2))  # noqa: E731
+
+    def rho(xy, xx, yy):
+        return (agg(xy, Rg, Kg) / (agg(xx, Rg, Kg) * agg(yy, Rg, Kg)).sqrt().clamp_min(1e-30))[:, :, 0]
+
+    def eff_table(Sd, year):
+        wf = W["msf_sb"][0]
+        w1, w2 = wf[..., 0], wf[..., 1]
+        by = w1 * Sd["g", "y"] + w2 * Sd["c", "y"]
+        bb = w1 ** 2 * Sd["g", "g"] + 2 * w1 * w2 * Sd["g", "c"] + w2 ** 2 * Sd["c", "c"]
+        rr = dict(model=rho(Sd["g", "y"], Sd["g", "g"], Sd["y", "y"]),
+                  core=rho(Sd["c", "y"], Sd["c", "c"], Sd["y", "y"]), msf_sb=rho(by, bb, Sd["y", "y"]))
+        share = (agg(Sd["y", "y"], Rg, Kg) / agg(Sd["y", "y"], Ra, Ka))[:, :, 0]
+        e = {"groups": gn, "groups_k": [list(g) for g in grp], "tag": a.tag, "year": int(year),
+             "z500": {f"{k}_rho": v[:, iz].tolist() for k, v in rr.items()},
+             "mean65": {f"{k}_rho": v[:, i65].mean(1).tolist() for k, v in rr.items()}}
+        e["z500"].update({f"{k}_nats": nats(v[:, iz]).tolist() for k, v in rr.items()},
+                         truth_var_share=share[:, iz].tolist())
+        e["mean65"]["truth_var_share"] = share[:, i65].mean(1).tolist()
+        return e
+
+    eff_val = eff_table(SS, VY)
     del SS
 
     # 4. the test year: blended and scored batch by batch (gnn_tend.score's metrics on the raw fields)
@@ -223,35 +257,13 @@ def main():
             d = {x.split("__", 1)[1]: zr[x] for x in zr.files if x.split("__", 1)[0] == k}
             if "mse" in d and d["mse"].shape[:2] == (len(it_), L):
                 res[k] = {x: v for x, v in d.items() if x in ("mse", "gbias", "acc", "dec", "act", "mse_reg")}
-    i65 = list(S65)
     chk = None
     if a.tag in res:
         r0, r1 = np.sqrt(res[f"{a.tag}_rerun"]["mse"].mean(0)), np.sqrt(res[a.tag]["mse"].mean(0))
         chk = float(np.abs(r0 / r1 - 1)[:, i65].max())
 
-    # the effective resolution on the test year: rho per lead and group (all ICs, rows, coefficients of the group)
-    Rg, Kg = maps(nlat, nk, grp, False, True)
-    Ra, Ka = maps(nlat, nk, grp, False, False)
-
-    def rho(xy, xx, yy):
-        return (agg(xy, Rg, Kg) / (agg(xx, Rg, Kg) * agg(yy, Rg, Kg)).sqrt().clamp_min(1e-30))[:, :, 0]
-
-    wf = W["msf_sb"][0]
-    w1, w2 = wf[..., 0], wf[..., 1]
-    by = w1 * S7["g", "y"] + w2 * S7["c", "y"]
-    bb = w1 ** 2 * S7["g", "g"] + 2 * w1 * w2 * S7["g", "c"] + w2 ** 2 * S7["c", "c"]
-    rr = dict(model=rho(S7["g", "y"], S7["g", "g"], S7["y", "y"]), core=rho(S7["c", "y"], S7["c", "c"], S7["y", "y"]),
-              msf_sb=rho(by, bb, S7["y", "y"]))
-    share = (agg(S7["y", "y"], Rg, Kg) / agg(S7["y", "y"], Ra, Ka))[:, :, 0]
-    names = list(gt.contract.CHANNEL_NAMES)
-    iz = names.index("z500")
-    nats = lambda r: (-0.5 * torch.log1p(-r.clamp(0, 0.999999) ** 2))  # noqa: E731
-    eff = {"groups": gn, "groups_k": [list(g) for g in grp], "tag": a.tag,
-           "z500": {f"{k}_rho": v[:, iz].tolist() for k, v in rr.items()},
-           "mean65": {f"{k}_rho": v[:, i65].mean(1).tolist() for k, v in rr.items()}}
-    eff["z500"].update({f"{k}_nats": nats(v[:, iz]).tolist() for k, v in rr.items()},
-                       truth_var_share=share[:, iz].tolist())
-    eff["mean65"]["truth_var_share"] = share[:, i65].mean(1).tolist()
+    # the effective resolution on the test year (a report; the loss weights of gnn_hot come from eff_res_val)
+    eff = eff_table(S7, TY)
     wz = W["msf_sb"][1][:, iz].mean(1)  # (L, G, 2) over the bands
 
     T = f"{a.tag}_msf_sb"
@@ -267,6 +279,7 @@ def main():
     with open(os.path.join(OUT, f"{name}.json")) as f:
         js = json.load(f)
     js["eff_res"] = eff
+    js["eff_res_val"] = eff_val
     js["weights_z500_msf_sb"] = {"groups": gn, "model": wz[..., 0].tolist(), "core": wz[..., 1].tolist()}
     js["weights_z500_msf_uni"] = W["msf_uni"][1][:, iz, 0, 0].tolist()
     js["rerun_check"] = chk

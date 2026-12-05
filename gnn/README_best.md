@@ -37,7 +37,7 @@ CUDA_VISIBLE_DEVICES=0 bash ../tendency-version/gnn/run_best_plus.sh 2>&1 | tee 
 | `gnif` | `run_gnif_plus.sh` 전체 (gnn 160,000 it, gnn_ro, g0, gnf0, check, gnif, score_gnif) | `gnif.pt`, `score_gnif.json` |
 | `check_gnp` | gnp 한 batch: 시작이 gnf0과 같은지, 기울기, it당 초, GPU 메모리 | `check_gnp.json` |
 | `gnp` | gnn에서 시작, rollout [2, 3]일 1,000 it, 사영 쓰기는 20 step 뒤부터 100 step에 걸쳐 들어옴 | `gnp.pt`, `gnp.log` |
-| `msf_gnp` | gnp에 규모별 blend: 무게와 리드·무리별 정보 (gnph 손실 가중치의 출처) | `score_msf_gnp.json` |
+| `msf_gnp` | gnp에 규모별 blend: 무게와 리드·무리별 정보 (검증 연도 2016의 정보가 gnph 손실 가중치의 출처) | `score_msf_gnp.json` |
 | `check_gnph` | gnph 한 batch: 가중 손실(가중치 1이면 LpLoss와 같음), 시작이 gnp와 같은지, 코어까지 기울기 | `check_gnph.json` |
 | `gnph` | gnp에서 시작, 코어의 학습 부분도 함께 학습, rollout [2, 3, 5]일 1,000 it | `gnph.pt` (core_state 포함) |
 | `score` | 2017년 IC 119개: gnp, gnph와 gnn, gnn_ro, gnif, KAI 행 | `score_best.json`, `report_score_best.txt` |
@@ -48,7 +48,7 @@ CUDA_VISIBLE_DEVICES=0 bash ../tendency-version/gnn/run_best_plus.sh 2>&1 | tee 
 ```bash
 STEPS="gnp msf_gnp" bash ../tendency-version/gnn/run_best_plus.sh      # 단계: gnif gnp msf_gnp gnph gnpc score msf
 CONTROL=1 bash ../tendency-version/gnn/run_best_plus.sh                 # 대조군 gnpc (코어 고정, 같은 학습)도
-HOT_MEM_KB=16 bash ../tendency-version/gnn/run_best_plus.sh             # gnph GPU 메모리가 모자라면 (같은 손실, 배치를 나눠 누적)
+HOT_MEM_KB=16 bash ../tendency-version/gnn/run_best_plus.sh             # gnph GPU 메모리가 모자라면 (배치를 나눠 누적, 전체 batch와 같은 step)
 ```
 
 `ARM_ITERS`(gnp, 1000), `HOT_ITERS`(gnph, 1000), `BATCH`(8), `SCORE_BATCH`(4), `THREADS`(8), `LOGR`(50).
@@ -69,20 +69,25 @@ less runs/gnn_1p5_daily_32y/breakdown_score_msf_gnph/breakdown.txt   # 정보 / 
   - 2017년 평가(IC 119개, 10일): gnph, gnp의 mse, ACC, 오차 분해가 기존 점수와 같습니다(mse 차이 0, 더하는 순서만 다른 bias와 스펙트럼은 상대 2e-7 이하).
     gnph 다음에 gnp를 같은 프로세스에서 평가해도 원래 코어로 돌아갑니다.
   - gnp에 규모별 blend: 다섯 blend(uni, band, scale, sb, sbf)의 점수가 기존과 상대 2e-6 이하, 정보(rho, nats)와 Z500 무게는 4e-6 이하로 같습니다
-    (IC batch마다 합을 쌓는 방식이라 더하는 순서만 다름). gnph의 손실 가중치는 이 결과에서 나오므로 그 입력도 같습니다.
+    (IC batch마다 합을 쌓는 방식이라 더하는 순서만 다름).
     gnph에 대한 blend는 같은 코드라 따로 비교하지 않았습니다.
 - **1.5° 실제 격자에서 끝까지 도는지**: 121×240 격자(WeatherBench2 일평균 24일 × 2015–2017, 작은 GNN, 2 it만 학습한 `core_plus_u64`, CPU)에서
   `SMOKE=1 CONTROL=1`로 gnif + 단계부터 check_gnp, gnp, msf_gnp, check_gnph, gnph, gnpc, score, msf, 분해와 보고서까지 통과했습니다.
   파수 무리 7개(33–64, 65–120 포함)도 이 격자에서 확인했습니다. 이 실행의 점수는 의미가 없고 경로 확인용입니다.
 - **확인하지 못한 것**: GPU(cuda) 실행, 실제 크기의 속도와 메모리, 32년 KAI 폴더의 실제 점수 파일과의 결합(같은 형식의 가짜 파일로만 확인).
   gnph는 5일 rollout에 코어 기울기까지 있어 가장 무겁습니다. `check_gnp.json`, `check_gnph.json`의 `sec_*`, `gpu_gb`를 먼저 보시고,
-  메모리가 모자라면 `HOT_MEM_KB=16`(또는 8)로 다시 돌리면 됩니다(같은 손실).
+  메모리가 모자라면 `HOT_MEM_KB=16`(또는 8)로 다시 돌리면 됩니다.
+- **`HOT_MEM_KB`로 나눠 돌려도 같은 step인지**(12/6 추가): 5.625°에서 batch 4를 2개로 나눈 step과 한 번에 돈 step을 비교해
+  기울기 차이 2e-7(전체 크기 대비), EM과 사영 쓰기의 버퍼 차이 1e-12 이하였습니다.
 
 ## 5.625° 코드와 달라진 점
 
 - 위도 band는 행을 8개 범위로 나눈 것(gnn_emf와 같음)이라 121행에서 band마다 15~16행입니다. 5.625°(32행)에서는 이전과 같은 계산입니다.
 - 규모별 blend의 파수 무리를 격자에 맞춰 늘립니다(240경도 → 파수 0~120: 33–64, 65–120 두 무리 추가).
 - 규모별 blend는 장(field)을 한꺼번에 들지 않고 IC batch 단위로 스펙트럼 곱의 합을 쌓아 무게를 맞추고, 시험 연도도 batch마다 섞고 평가합니다(1.5° 10일 rollout 1년치는 수십 GB).
-- gnph의 손실 가중치는 같은 폴더에서 gnp에 돌린 규모별 blend(`score_msf_gnp.json`)의 정보에서 옵니다(5.625°에서도 같은 방식, 그때는 그 격자의 값).
+- gnph의 손실 가중치는 같은 폴더에서 gnp에 돌린 규모별 blend(`score_msf_gnp.json`)의 **검증 연도(2016)** 정보 표(`eff_res_val`)에서 옵니다.
+  5.625° 실험은 시험 연도(2017)의 표(`eff_res`)를 썼습니다. 리드 × 파수 무리의 상관 50개 정도라 영향은 작겠지만 시험 연도의 통계가
+  학습에 들어간 것이라, 여기서는 검증 연도로 바꿨습니다(그래서 이 가중치만은 5.625°의 값과 다릅니다). 시험 연도 표는 보고용으로 그대로 씁니다.
 - 한 평가 안에서 gnp와 gnph를 함께 평가할 수 있게, gnph가 아닌 모델을 만들 때는 원래 코어(GNN_CORE)로 되돌립니다(코어는 한 객체를 공유).
-- gnph 학습에 `--mem-kb`(배치를 나눠 기울기 누적, 같은 손실)를 넣었습니다.
+- gnph 학습에 `--mem-kb`(배치를 나눠 기울기 누적)를 넣었습니다. 학습 rollout 안의 온라인 갱신(EM 출력의 모멘트, 사영 쓰기의 모멘트)은
+  chunk마다 하지 않고 batch 전체가 끝난 뒤 한 번, chunk 크기로 가중 평균한 통계로 합니다: 나눠도 전체 batch와 같은 step입니다.

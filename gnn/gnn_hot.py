@@ -62,10 +62,14 @@ gc.make_model = gt.make_model = make_model
 
 def weights(nlon, src="score_msf_gnp.json"):
     """(L, nk), nk = nlon // 2 + 1: per lead and zonal wavenumber the information gnp holds there (nats, from its
-    group's rho) times Parseval's count of the rfft coefficient; and that count alone (the weight that makes the
-    loss LpLoss)."""
+    group's rho ON THE VALIDATION YEAR, gnn_msf's eff_res_val) times Parseval's count of the rfft coefficient; and
+    that count alone (the weight that makes the loss LpLoss). The 5.625 deg experiment read the test year's table
+    (eff_res); here no statistic of the test year reaches the training."""
     nk = nlon // 2 + 1
-    eff = json.load(open(os.path.join(OUT, src)))["eff_res"]
+    js = json.load(open(os.path.join(OUT, src)))
+    if "eff_res_val" not in js:
+        raise SystemExit(f"{src} has no eff_res_val (the validation year's table): rerun gnn_msf.py --tag gnp")
+    eff = js["eff_res_val"]
     r = torch.as_tensor(eff["mean65"]["model_rho"], dtype=torch.float32).clamp(0, 0.999)
     nats = -0.5 * torch.log1p(-r ** 2)  # (L, G)
     W = torch.zeros(r.shape[0], nk)
@@ -101,6 +105,33 @@ def groups(m, hot, a):
     return pg
 
 
+class Deferred:
+    """With the batch in chunks (--mem-kb): the online steps inside a training rollout (the EM output's moments,
+    gnn_cmb; the projection write's moments, gnn_prj) are collected per chunk and applied ONCE after the whole batch,
+    with the chunk-size-weighted mean of the chunks' statistics. Every chunk then forecasts with the same gains and
+    write, the counters advance once per step, and the step is the full batch's (up to float sums)."""
+
+    def __init__(self, m):
+        self.g, self.w, self.em, self.pw = m.g, 1.0, [], []
+
+    def __enter__(self):
+        self.real_pw = gp.pw_update
+        self.g.em_update = lambda S1, S2, rho=None: self.em.append((self.w, S1, S2)) or 0.0
+        gp.pw_update = lambda g, XX, XE, E2: self.pw.append((self.w, XX, XE, E2)) or 0.0
+        return self
+
+    def __exit__(self, kind, *_):
+        del self.g.em_update  # the class's method again
+        gp.pw_update = self.real_pw
+        if kind is None:
+            mean = lambda xs, i: sum(t[0] * t[i] for t in xs)  # noqa: E731  (the weights sum to 1)
+            if self.em:
+                self.g.em_update(mean(self.em, 1), mean(self.em, 2))
+            if self.pw:
+                gp.pw_update(self.g, mean(self.pw, 1), mean(self.pw, 2), mean(self.pw, 3))
+        return False
+
+
 def step_terms(m, a, x, tg, pv, hist, doy, K, WK, lp, scale):
     """One rollout call: the loss (the information-weighted one, or LpLoss with --plain), the likelihood, the KL;
     backward of scale x total (a chunk of the batch: scale = its share)."""
@@ -124,7 +155,8 @@ def step_terms(m, a, x, tg, pv, hist, doy, K, WK, lp, scale):
 
 def train(a):
     """From gnp.pt; the truth goes to rollout (the EM step, the write's moments, the likelihood). --mem-kb > 0:
-    the batch is split into chunks with K x chunk <= mem-kb and the gradients accumulate (same mean loss)."""
+    the batch is split into chunks with K x chunk <= mem-kb, the gradients accumulate and the online steps wait for
+    the whole batch (Deferred): the same step as the full batch."""
     assert a.tag in HOT
     torch.set_num_threads(a.threads)
     rng = np.random.default_rng(a.seed)
@@ -171,10 +203,14 @@ def train(a):
         nch = max(1, -(-K * a.batch // a.mem_kb)) if a.mem_kb > 0 else 1
         opt.zero_grad()
         loss = pl = nll = 0.0
-        for ch in np.array_split(np.arange(a.batch), nch):
-            w = len(ch) / a.batch
-            lo, p_, n_ = step_terms(m, a, x[ch], tg[ch], pv[ch], hist[ch], doy[ch], K, WK, lp, w)
-            loss, pl, nll = loss + w * lo, pl + w * p_, nll + w * n_
+        if nch == 1:
+            loss, pl, nll = step_terms(m, a, x, tg, pv, hist, doy, K, WK, lp, 1.0)
+        else:
+            with Deferred(m) as dfr:
+                for ch in np.array_split(np.arange(a.batch), nch):
+                    dfr.w = w = len(ch) / a.batch
+                    lo, p_, n_ = step_terms(m, a, x[ch], tg[ch], pv[ch], hist[ch], doy[ch], K, WK, lp, w)
+                    loss, pl, nll = loss + w * lo, pl + w * p_, nll + w * n_
         torch.nn.utils.clip_grad_norm_(list(m.parameters()) + hot, 1.0)
         opt.step()
         sched.step()
