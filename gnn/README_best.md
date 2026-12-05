@@ -14,21 +14,36 @@
 FFT로 파수 무리(k0, 1–3, 4–8, 9–16, 17–32, 1.5°에서는 33–64, 65–120 추가)로 나눈 뒤, 리드 × 채널 × 위도 띠 8 ×
 무리마다 a = w₁ a₁ + w₂ a₂를 검증 연도(2016)의 최소제곱으로 맞춥니다. 역 FFT 하고 기후값을 더하면 최종 예보입니다.
 
-## 명령어
-
-`run_gnif_plus.sh`의 README(1~2번: 코드 받기, 자료 연결, `PGCFM_REPO`)를 먼저 하고:
+## 명령어 (git 받기부터 평가까지)
 
 ```bash
+# 1. 코드 받기 (이 브랜치에 gnif +와 best +가 모두 있습니다)
+git clone -b claude/project-thread-wobi5k https://github.com/nayehyeon61-glitch/tendency-version.git
+git clone -b claude/project-thread-wjjayb https://github.com/nayehyeon61-glitch/physical_guide_flowmatching.git
 cd physical_guide_flowmatching
+pip install -r requirements.txt          # 기존 환경(.venv)이 있으면 그것을 켜면 됩니다
+
+# 2. 32년 KAI 실행의 자료와 폴더 연결 (OLD = 32년 KAI를 돌린 기존 checkout 경로)
+OLD=/path/to/기존/physical_guide_flowmatching
+mkdir -p data runs
+ln -s $OLD/data/era5_1p5_daily data/era5_1p5_daily
+ln -s $OLD/runs/kaiplus_1p5_daily_32y runs/kaiplus_1p5_daily_32y
 export PGCFM_REPO=$PWD
 
-# 시작 전 확인: 실행될 명령 출력
+# 3. 시작 전 확인: 실행될 명령 출력, 그리고 GNN을 실제 크기로 20 it만 돌려 it당 시간과 GPU 메모리 보기
 DRYRUN=1 bash ../tendency-version/gnn/run_best_plus.sh
+GNN_OUT=runs/gnn_time_test STEPS=gnn GNN_ITERS=20 LOGK=10 bash ../tendency-version/gnn/run_gnif_plus.sh
+grep '"it"' runs/gnn_time_test/gnn.log      # "sec" = 누적 초, "gpu_gb" = 최대 GPU 메모리
 
-# 전체 (gnif +가 안 끝났으면 그것부터, 끝난 단계는 건너뜀; tmux 안에서)
+# 4. 전체 (gnif +가 안 끝났으면 그것부터, 끝난 단계는 건너뜀; tmux 안에서)
 tmux new -s best32
 CUDA_VISIBLE_DEVICES=0 bash ../tendency-version/gnn/run_best_plus.sh 2>&1 | tee -a runs/best32_driver.out
 ```
+
+이미 tendency-version을 PR 1 브랜치(`claude/project-thread-1ai7w0`)로 받아 두셨다면 1번 대신
+`cd tendency-version && git fetch origin claude/project-thread-wobi5k && git checkout claude/project-thread-wobi5k`.
+gnif +를 같은 `runs/gnn_1p5_daily_32y`에서 이미 돌렸다면 그 단계들은 건너뜁니다.
+기존 checkout 안에서 바로 돌려도 됩니다(2번 생략): `cd $OLD && export PGCFM_REPO=$PWD` 후 4번.
 
 차례로 하는 일 (결과는 `runs/gnn_1p5_daily_32y/`, 끊긴 학습은 `.part`에서 이어짐):
 
