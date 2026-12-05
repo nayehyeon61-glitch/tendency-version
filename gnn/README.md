@@ -8,6 +8,8 @@
 - `gnif` + : GNN의 latent track 옆에 tendency core의 physical track을 두고, gni의 역방향 사상(z = W r, W⁻¹로 되쓰기)과
   EM 출력(두 예측의 채널 간 공분산으로 판단)을 붙인 모델. core는 물리항 G(x)가 있는 32년 학습 core(`core_plus_u64`)를 고정해서 씁니다.
 
+> 12/5 실험에서 가장 좋았던 **gnph+결합**의 + 버전(이 gnif + 위에 gnp, gnph, 모델 밖 규모별 blend)은 [`README_best.md`](README_best.md), 실행은 `run_best_plus.sh`입니다.
+
 ## 필요한 것
 
 32년 KAI 실행(`docs/kai_tendency_plusplus_1p5_daily_32y.md`)이 끝난 서버에 이미 있는 것들입니다.
@@ -102,4 +104,5 @@ less runs/gnn_1p5_daily_32y/breakdown_score_gnif/breakdown.txt   # 정보 / 진�
 
 `gnn_cfg.py` 설정 · `gnn_port.py` GNN 본체(업로드된 KAI_alpha의 layer 이식) · `gnn_tend.py` 학습/g0/평가 ·
 `gnn_em.py` 두 track과 station(gnx, gnem, gnv, gni 형태) · `gnn_emf.py` EM 출력과 시작값 · `gnn_cmb.py` gnf/gnvf/gnif 학습, check, 평가 ·
-`run_gnif_plus.sh` 전체 실행 · `report.py` 결과 표
+`run_gnif_plus.sh` 전체 실행 · `report.py` 결과 표 ·
+`gnn_prj.py` gnp · `gnn_hot.py` gnph · `gnn_msf.py` 규모별 blend · `run_best_plus.sh` gnph+결합 전체 실행 (`README_best.md`)
