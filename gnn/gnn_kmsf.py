@@ -62,7 +62,7 @@ class RecordKernel:
     def __init__(self, lat, lt, npc, taus, lags, hold):
         self.MC = MeasureCoords(lat, lt)
         self.npc, self.taus, self.lags, self.hold = npc, sorted(set(taus) | {0}), lags, hold
-        self.E, self.A, self.info = None, {}, {}
+        self.E, self.A, self.info, self.days = None, {}, {}, None
 
     def vec(self, f):
         """(N, 65, H, W) z-anomaly -> (N, 65 * NV)."""
@@ -102,6 +102,7 @@ class RecordKernel:
             self.A[tau] = torch.linalg.solve(G + lam * torch.trace(G) / len(G) * eye, X.T @ Y)
             self.info[f"tau{tau}"] = dict(ridge=lam, holdout_mse_over_var=round(val[lam], 4))
         self.info["sec"] = round(time.time() - t0)
+        self.days = len(P)
         return self
 
     def apply(self, tau, fk, fk1=None):
@@ -113,10 +114,12 @@ class RecordKernel:
         return self.field(torch.cat(X, 1) @ self.A[tau])
 
     def state(self):
-        return dict(E=self.E, A=self.A, info=self.info, npc=self.npc, taus=self.taus, lags=self.lags, lt=self.MC.lt)
+        return dict(E=self.E, A=self.A, info=self.info, npc=self.npc, taus=self.taus, lags=self.lags, lt=self.MC.lt,
+                    hold=self.hold, days=self.days)
 
     def load(self, d):
         self.E, self.A, self.info, self.taus, self.lags = d["E"], d["A"], d["info"], d["taus"], d["lags"]
+        self.days = d.get("days")
         return self
 
 
@@ -307,7 +310,7 @@ def main():
     p.add_argument("--lt", type=int, default=32, help="spherical-harmonic degrees l < lt of the record's coordinates")
     p.add_argument("--npc", type=int, default=200)
     p.add_argument("--tau", type=int, default=3, help="days the record's kernel carries the forecast (711: 3)")
-    p.add_argument("--lags", type=int, default=1)
+    p.add_argument("--lags", type=int, default=1, choices=(0, 1))  # apply() carries f_k and f_{k-1} only
     p.add_argument("--hold", type=int, default=1, help="last N training years choose the kernel's ridge")
     p.add_argument("--kernel-on", default="g", choices=["g", "m"], help="the mean the kernel reads: gnp, or (gnp+core)/2")
     a = p.parse_args()
@@ -324,12 +327,16 @@ def main():
     # 0. the record's kernel (training years only), cached
     kpath = os.path.join(OUT, f"kernel_rec_lt{a.lt}_pc{a.npc}_t{a.tau}_l{a.lags}{'_smoke' if a.smoke else ''}.pt")
     K = RecordKernel(S.lat, a.lt, a.npc, range(1, a.tau + 1), a.lags, a.hold)
-    if os.path.exists(kpath):
-        K.load(torch.load(kpath, weights_only=False))
+    nday = {y: len(S.z[y]) if not a.smoke else a.smoke * 8 for y in TR}
+    d = torch.load(kpath, weights_only=False) if os.path.exists(kpath) else None
+    # a cached kernel counts only with the same ridge selection and the same record (a cache from before these
+    # two were stored was fitted with --hold 1 on the whole record)
+    if d is not None and (d.get("hold", 1), d.get("days", sum(len(S.z[y]) for y in TR))) == (a.hold, sum(nday.values())):
+        K.load(d)
     else:
         rec = {}
         for y in TR:
-            n = len(S.z[y]) if not a.smoke else a.smoke * 8
+            n = nday[y]
             zz = S.z[y].z[:n] if torch.is_tensor(S.z[y].z) else torch.stack([S.z[y].z[i] for i in range(n)])
             rec[y] = (zz - zclim[np.minimum(np.arange(n), nc_)])[:, S65].float()
         K.fit(rec, TR)
