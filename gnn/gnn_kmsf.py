@@ -27,6 +27,13 @@ Ingredients and arms (all fitted on the validation year, scored on the test year
     <tag>_kmsf_uni    g, c, k0, kT  one weight set per lead x channel (no bands, no groups)
     <tag>_kcore_sb    c, k0(c), kT(c)  the kernel core alone (the 711 reading of the core), blended the same way
 
+More ingredients and arms (the combination of the experiments, 2026-12-07):
+    --extra d3=d3g gro=gro cB=cB     finished 10-day forecasts from files GNN_OUT/<prefix>_<year>.npy of gnn_d3.py
+                                     (the D3 Kalman island chain, a GNN alone, a second core alone); each is also
+                                     scored unblended as the row <prefix>
+    --arm mix_sb=g,c,k0,kT,d3,cB     a blend of any of the ingredients, per band x group (row <tag>_mix_sb), paired
+                                     with <tag>_kmsf_sb, <tag>_msf_sb and <tag>
+
     python gnn_kmsf.py --tag gnp --name score_kmsf_gnp
 """
 import argparse
@@ -274,7 +281,8 @@ def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
         for q, v in metrics(cl.copy(), j, cl).items():  # the climatology itself: the zero point of every blend and
             acc_.setdefault("@clim", {}).setdefault(q, []).append(v)  # the truth's variance of the information split
         del P, preds
-    res = {"climatology" if sfx == "@clim" else f"{a.tag}{sfx}" if sfx != "_core" else f"{gt.CORE}_alone":
+    res = {"climatology" if sfx == "@clim" else sfx[1:] if sfx[:1] == "@" else f"{a.tag}{sfx}" if sfx != "_core"
+           else f"{gt.CORE}_alone":
            {q: (sum(v) / len(it_)).astype(np.float32) if q in MEAN else np.concatenate(v) for q, v in d.items()}
            for sfx, d in acc_.items()}
     print(json.dumps(dict(year=TY, ics=len(it_), sec=round(time.time() - t0))), flush=True)
@@ -313,6 +321,12 @@ def main():
     p.add_argument("--lags", type=int, default=1, choices=(0, 1))  # apply() carries f_k and f_{k-1} only
     p.add_argument("--hold", type=int, default=1, help="last N training years choose the kernel's ridge")
     p.add_argument("--kernel-on", default="g", choices=["g", "m"], help="the mean the kernel reads: gnp, or (gnp+core)/2")
+    p.add_argument("--extra", nargs="*", default=[], metavar="NAME=PREFIX",
+                   help="more ingredients: 10-day forecasts GNN_OUT/<PREFIX>_<year>.npy (+ _ics.npy) of gnn_d3.py "
+                        "fore / roll, e.g. d3=d3g c2=c2; each is also scored alone as the row <PREFIX>")
+    p.add_argument("--arm", nargs="*", default=[], metavar="NAME=ING,ING,...",
+                   help="more arms of the band x group blend, e.g. mix_sb=g,c,k0,kT,d3 (row <tag>_mix_sb)")
+    p.add_argument("--pairs", nargs="*", default=[], help="more pairs of rows A:B for the paired comparison")
     a = p.parse_args()
     name = a.name or f"score_kmsf_{a.tag}"
     torch.set_num_threads(a.threads)
@@ -357,6 +371,16 @@ def main():
     def clim_of(j):
         return np.stack([clim[[min(int(i) + k, nc_) for k in range(1, L + 1)]] for i in j]).astype(np.float32)
 
+    extra = dict(q.split("=", 1) for q in a.extra)  # ingredient name -> file prefix
+    assert not set(extra) & {"g", "c", "k0", "kT", "ck0", "ckT", "y"}, "--extra: the name of a built-in ingredient"
+    xf, xrow = {}, {}
+    for nm, pre in extra.items():
+        for y in (VY, TY):
+            xf[nm, y] = np.load(os.path.join(OUT, f"{pre}_{y}.npy"), mmap_mode="r")
+            ics = np.load(os.path.join(OUT, f"{pre}_{y}_ics.npy"))
+            assert xf[nm, y].shape[:2] == (len(ics), L), f"{pre}_{y}: {xf[nm, y].shape} for {len(ics)} ICs"
+            xrow[nm, y] = {int(i): r for r, i in enumerate(ics)}
+
     def spectra(y, j):
         """All ingredients of the ICs j of year y as zonal rfft of z-anomalies (n, L, 67, H, nk); the kernel's
         fields only on the 65 state channels (tisr, orog: zero)."""
@@ -390,19 +414,33 @@ def main():
 
             fields = {"g": ga, "c": ca, "k0": full(k0), "kT": full(kT), "ck0": full(ck0), "ckT": full(ckT),
                       "y": (yt.float() - zc).cpu()}
+            for nm in extra:  # z-unit states of the same ICs -> anomalies
+                rows = [xrow[nm, y][int(i)] for i in j]
+                fields[nm] = torch.from_numpy(np.asarray(xf[nm, y][rows], np.float32)) - zc.cpu()
             P = {k_: torch.fft.rfft(v.to(gt.DEV), dim=-1) for k_, v in fields.items()}
         return P, cl
 
-    NAMES = ["g", "c", "k0", "kT", "ck0", "ckT", "y"]
+    NAMES = ["g", "c", "k0", "kT", "ck0", "ckT", *extra, "y"]
     single = {"": "g", "_core": "c", "_k0": "k0"}  # the raw ingredients, unblended
-    res, W, it_ = blend_score(a, S, spectra, NAMES, ARMS, single, grp)
+    single.update({f"@{pre}": nm for nm, pre in extra.items()})
+    arms = dict(ARMS)
+    for q in a.arm:
+        nm, ing = q.split("=", 1)
+        ing = ing.split(",")
+        assert nm not in arms and all(i_ in NAMES[:-1] for i_ in ing), f"--arm {q}: ingredients are {NAMES[:-1]}"
+        arms[nm] = (ing, True, True)
+    res, W, it_ = blend_score(a, S, spectra, NAMES, arms, single, grp)
     iz = list(gt.contract.CHANNEL_NAMES).index("z500")
     add_refs(a, res, it_)
     T = f"{a.tag}_kmsf_sb"
     pairs = [f"{T}:{a.tag}_msf_sb", f"{T}:{a.tag}", f"{T}:{a.tag}_kmsf_nc", f"{T}:{a.tag}_kmsf_k0",
              f"{T}:{a.tag}_kmsf_uni", f"{a.tag}_msf_sb:{a.tag}", f"{a.tag}_kcore_sb:{gt.CORE}_alone",
              f"{T}:gnn", f"{a.tag}_msf_sb:gnn", f"{a.tag}:gnn", f"{T}:gnn_ro"]
-    pairs = [q for q in pairs if all(x in res for x in q.split(":"))]
+    for q in a.arm:  # every added arm against the kernel blend, the reference blend and the model alone
+        nm = f"{a.tag}_{q.split('=', 1)[0]}"
+        pairs += [f"{nm}:{T}", f"{nm}:{a.tag}_msf_sb", f"{nm}:{a.tag}"]
+    pairs += a.pairs
+    pairs = [q for q in dict.fromkeys(pairs) if all(x in res for x in q.split(":"))]
     np.savez_compressed(os.path.join(OUT, f"{name}_raw.npz"),
                         **{f"{k}__{q}": v for k, d in res.items() for q, v in d.items() if isinstance(v, np.ndarray)})
     R.summarize(SimpleNamespace(out=OUT, leads=L, pairs=pairs), res, std, it_)
@@ -414,7 +452,7 @@ def main():
                           for arm, (nm, _, wt) in W.items() if wt.shape[3] == len(gn)}
     js["setup"] = dict(arch=C.ARCH_NAME, core=gt.CORE, tag=a.tag, val_year=VY, test_year=TY, train_years=TR,
                        ics=len(it_), leads=L, groups=gn, lt=a.lt, npc=a.npc, tau=a.tau, lags=a.lags,
-                       kernel_on=a.kernel_on, refs=a.refs)
+                       kernel_on=a.kernel_on, refs=a.refs, extra=extra, arms=a.arm)
     with open(os.path.join(OUT, f"{name}.json"), "w") as f:
         json.dump(js, f)
     for k in res:
