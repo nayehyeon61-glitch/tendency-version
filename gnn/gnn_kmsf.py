@@ -192,6 +192,11 @@ ARMS = {  # name: (ingredients, by band, by group)
 }
 
 
+def core_name():
+    """The row name of the physical track's core alone: GNN_CORE, or both cores of the mixed track (GNN_CORE2)."""
+    return gt.CORE if not C.CORE2 else f"{gt.CORE}+{C.CORE2}"
+
+
 def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
     """The validation year's cross spectra -> the weights of every arm of ARMS (name: (ingredients, by band, by
     group)) -> the test year blended and scored batch by batch (gnn_tend.score's metrics on the raw fields).
@@ -282,7 +287,7 @@ def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
             acc_.setdefault("@clim", {}).setdefault(q, []).append(v)  # the truth's variance of the information split
         del P, preds
     res = {"climatology" if sfx == "@clim" else sfx[1:] if sfx[:1] == "@" else f"{a.tag}{sfx}" if sfx != "_core"
-           else f"{gt.CORE}_alone":
+           else f"{core_name()}_alone":
            {q: (sum(v) / len(it_)).astype(np.float32) if q in MEAN else np.concatenate(v) for q, v in d.items()}
            for sfx, d in acc_.items()}
     print(json.dumps(dict(year=TY, ics=len(it_), sec=round(time.time() - t0))), flush=True)
@@ -434,7 +439,7 @@ def main():
     add_refs(a, res, it_)
     T = f"{a.tag}_kmsf_sb"
     pairs = [f"{T}:{a.tag}_msf_sb", f"{T}:{a.tag}", f"{T}:{a.tag}_kmsf_nc", f"{T}:{a.tag}_kmsf_k0",
-             f"{T}:{a.tag}_kmsf_uni", f"{a.tag}_msf_sb:{a.tag}", f"{a.tag}_kcore_sb:{gt.CORE}_alone",
+             f"{T}:{a.tag}_kmsf_uni", f"{a.tag}_msf_sb:{a.tag}", f"{a.tag}_kcore_sb:{core_name()}_alone",
              f"{T}:gnn", f"{a.tag}_msf_sb:gnn", f"{a.tag}:gnn", f"{T}:gnn_ro"]
     for q in a.arm:  # every added arm against the kernel blend, the reference blend and the model alone
         nm = f"{a.tag}_{q.split('=', 1)[0]}"
