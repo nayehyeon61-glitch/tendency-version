@@ -268,8 +268,10 @@ def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
             an = torch.fft.irfft(B, n=nlon, dim=-1).cpu().numpy()
             for q, v in metrics(an * sd + cl, j, cl).items():
                 acc_.setdefault(sfx, {}).setdefault(q, []).append(v)
+        for q, v in metrics(cl.copy(), j, cl).items():  # the climatology itself: the zero point of every blend and
+            acc_.setdefault("@clim", {}).setdefault(q, []).append(v)  # the truth's variance of the information split
         del P, preds
-    res = {f"{a.tag}{sfx}" if sfx != "_core" else f"{gt.CORE}_alone":
+    res = {"climatology" if sfx == "@clim" else f"{a.tag}{sfx}" if sfx != "_core" else f"{gt.CORE}_alone":
            {q: (sum(v) / len(it_)).astype(np.float32) if q in MEAN else np.concatenate(v) for q, v in d.items()}
            for sfx, d in acc_.items()}
     print(json.dumps(dict(year=TY, ics=len(it_), sec=round(time.time() - t0))), flush=True)
