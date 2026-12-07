@@ -22,9 +22,19 @@ Every island forecast then goes through the same scale-by-scale blend toward cli
 wavenumber group least squares on the validation year, gnn_kmsf.blend_score), so every row is compared at its own
 least-squares amplitude ("the same smoothing" by construction):
     gnp_msf_sb          g, c                       the reference
-    gnp_<isl>_msf_sb    island, c                  the island forecast in place of gnp
+    gnp_<isl>_msf_sb    island, the other model    the island forecast in the blend
     gnp_<isl>_imsf_sb   g, c, island               the island as a third ingredient
     gnp_iall_msf_sb     g, c, isl_cg, isl_gc       both islands
+
+The 2 x 2 of 감자 (2026-12-07 14:47 KST): the island inside / outside the model x grid-space gain / FFT structure.
+    inside  = the rows above: the state is corrected at day D and fed to the second stage's rollout
+    outside = the same Kalman combination on the FINISHED forecasts of every lead, nothing fed back:
+              gnp_kout_row   K per lead x channel x latitude row (the island's table form, grid space)
+              gnp_kout_sb    K per lead x channel x latitude band x wavenumber group (the FFT structure)
+              weights (1 - K, K) sum to 1. With free weights (climatology as a third measurement, zero anomaly)
+              the same two forms are gnp_msf_row and gnp_msf_sb: msf_sb = the island outside the model in FFT
+              coordinates + the damping toward climatology.
+    inside + outside: gnp_<isl>_kout_row, gnp_<isl>_kout_sb, gnp_<isl>_msf_sb
 The gain tables come from the validation year's ICs of even index, the blend weights from all of them (the island's
 table is 65 x nlat numbers; the split keeps the table out of half of the weights' fit).
 
@@ -165,22 +175,33 @@ def main():
         return P, cl
 
     NAMES = ["g", "c", *VARIANTS, "y"]
-    ARMS = {"msf_sb": (["g", "c"], True, True), "iall_msf_sb": (["g", "c", "isl_cg", "isl_gc"], True, True)}
-    for v in VARIANTS:
-        ARMS[f"{v}_msf_sb"] = ([v, "c"], True, True)
-        ARMS[f"{v}_imsf_sb"] = (["g", "c", v], True, True)
+    OTHER = {"isl_cg": "g", "isl_gc": "c", "isl_gg": "c"}  # the model that is not the island's last stage
+    ARMS = {  # no island in the rollout: the island OUTSIDE the model (finished forecasts, nothing fed back)
+        "kout_row": (["g", "c"], "row", False, "kal"),   # the Kalman gain per lead x channel x latitude (grid space)
+        "kout_sb": (["g", "c"], True, True, "kal"),      # ... per lead x channel x band x wavenumber group (FFT)
+        "msf_uni": (["g", "c"], False, False),            # free weights (climatology = a third measurement), no FFT
+        "msf_row": (["g", "c"], "row", False),            # ... per latitude row
+        "msf_sb": (["g", "c"], True, True),               # ... band x group: gnp_msf_sb
+        "msf_sbf": (["g"], True, True),                   # gnp alone at its least-squares amplitude
+        "iall_msf_sb": (["g", "c", "isl_cg", "isl_gc"], True, True)}
+    for v in VARIANTS:  # the island INSIDE the rollout (the state corrected at day D, the second stage from it)
+        ARMS[f"{v}_kout_row"] = ([v, OTHER[v]], "row", False, "kal")  # + the island outside, grid space
+        ARMS[f"{v}_kout_sb"] = ([v, OTHER[v]], True, True, "kal")     # + the island outside, FFT
+        ARMS[f"{v}_msf_sb"] = ([v, OTHER[v]], True, True)             # + the free scale blend
+        ARMS[f"{v}_imsf_sb"] = (["g", "c", v], True, True)            # the island as a third ingredient
         ARMS[f"{v}_sbf"] = ([v], True, True)  # the island forecast alone at its least-squares amplitude
-    ARMS["msf_sbf"] = (["g"], True, True)
     single = {"": "g", "_core": "c", **{f"_{v}": v for v in VARIANTS}}
     res, W, it_ = km.blend_score(a, S, spectra, NAMES, ARMS, single, grp)
     km.add_refs(a, res, it_)
 
     t = a.tag
-    pairs = [f"{t}_isl_cg_msf_sb:{t}_msf_sb", f"{t}_isl_gc_msf_sb:{t}_msf_sb", f"{t}_isl_gg_msf_sb:{t}_msf_sb",
-             f"{t}_isl_cg_imsf_sb:{t}_msf_sb", f"{t}_isl_gc_imsf_sb:{t}_msf_sb", f"{t}_iall_msf_sb:{t}_msf_sb",
-             f"{t}_isl_cg_sbf:{t}_msf_sbf", f"{t}_isl_gc_sbf:{t}_msf_sbf", f"{t}_isl_gg_sbf:{t}_msf_sbf",
-             f"{t}_isl_cg:{t}", f"{t}_isl_gc:{t}", f"{t}_isl_gg:{t}", f"{t}_iall_msf_sb:{t}_kmsf_sb",
-             f"{t}_iall_msf_sb:gnn", f"{t}_msf_sb:gnn"]
+    pairs = [f"{t}_{x}:{t}" for x in ("isl_cg", "isl_gc", "isl_gg", "kout_row", "kout_sb", "msf_uni", "msf_sb")]
+    pairs += [f"{t}_kout_sb:{t}_kout_row", f"{t}_msf_sb:{t}_kout_sb", f"{t}_msf_sb:{t}_msf_row", f"{t}_msf_row:{t}_kout_row"]
+    for v in VARIANTS:
+        pairs += [f"{t}_{v}_kout_row:{t}_kout_row", f"{t}_{v}_kout_sb:{t}_kout_sb", f"{t}_{v}_msf_sb:{t}_msf_sb",
+                  f"{t}_{v}_imsf_sb:{t}_msf_sb", f"{t}_{v}_sbf:{t}_msf_sbf"]
+    pairs += [f"{t}_iall_msf_sb:{t}_msf_sb", f"{t}_iall_msf_sb:{t}_kmsf_sb", f"{t}_kmsf_sb:{t}_msf_sb",
+              f"{t}_msf_sb:gnn", f"{t}_iall_msf_sb:gnn"]
     pairs = [q for q in pairs if all(x in res for x in q.split(":"))]
     np.savez_compressed(os.path.join(OUT, f"{name}_raw.npz"),
                         **{f"{k}__{q}": v for k, d in res.items() for q, v in d.items() if isinstance(v, np.ndarray)})

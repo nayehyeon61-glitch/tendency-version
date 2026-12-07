@@ -146,6 +146,28 @@ def solve_k(Sd, names, Rb, Kg, Wrk, ridge=1e-6):
     return torch.linalg.solve(G + (ridge * tr + 1e-12) * eye, r[..., None])[..., 0]
 
 
+def solve_kal(Sd, names, Rb, Kg, Wrk):
+    """The Kalman combination of a forecast f and a measurement m (names = [f, m]): x_a = x_f + K (m - x_f),
+    K = (S - c) / (S + R - 2c) in [0, 1] from the error moments S = <e_f^2>, R = <e_m^2>, c = <e_f e_m> of the cell
+    (lead x channel x band x group). Weights (1 - K, K): they sum to 1, nothing is damped toward climatology."""
+    agg = lambda a, b: torch.einsum("lcrk,rk,rb,kg->lcbg", Sd[key(a, b)], Wrk, Rb, Kg)  # noqa: E731
+    f, m = names
+    yy = agg("y", "y")
+    Sf = agg(f, f) - 2 * agg(f, "y") + yy
+    Rm = agg(m, m) - 2 * agg(m, "y") + yy
+    c = agg(f, m) - agg(f, "y") - agg(m, "y") + yy
+    K = ((Sf - c) / (Sf + Rm - 2 * c).clamp_min(1e-30)).clamp(0, 1)
+    return torch.stack([1 - K, K], -1)
+
+
+def maps2(nlat, nk, grp, by_band, by_group):
+    """gnn_msf.maps, and by_band = "row": every latitude row its own band (a table per channel x latitude)."""
+    Rb, Kg = maps(nlat, nk, grp, bool(by_band), by_group)
+    if by_band == "row":
+        Rb = torch.eye(nlat, dtype=torch.float64, device=Rb.device)
+    return Rb, Kg
+
+
 def key(a, b):
     return (a, b) if a <= b else (b, a)
 
@@ -204,9 +226,9 @@ def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
     print(json.dumps(dict(year=VY, ics=len(iv), sec=round(time.time() - t0))), flush=True)
 
     W = {}
-    for arm, (names, bb, bg) in ARMS.items():
-        Rb, Kg = maps(nlat, nk, grp, bb, bg)
-        wt = solve_k(SS, names, Rb, Kg, Wrk)  # (L, C, B, G, K)
+    for arm, (names, bb, bg, *mode) in ARMS.items():  # mode "kal": the two-ingredient Kalman gain (sum 1)
+        Rb, Kg = maps2(nlat, nk, grp, bb, bg)
+        wt = (solve_kal if mode == ["kal"] else solve_k)(SS, names, Rb, Kg, Wrk)  # (L, C, B, G, K)
         W[arm] = (names, torch.einsum("lcbgm,rb,kg->lcrkm", wt, Rb, Kg), wt)
 
     # 4. the test year: blended and scored batch by batch (gnn_tend.score's metrics on the raw fields)
