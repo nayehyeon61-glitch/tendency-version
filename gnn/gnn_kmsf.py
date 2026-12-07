@@ -160,6 +160,117 @@ ARMS = {  # name: (ingredients, by band, by group)
 }
 
 
+def blend_score(a, S, spectra, NAMES, ARMS, single, grp):
+    """The validation year's cross spectra -> the weights of every arm of ARMS (name: (ingredients, by band, by
+    group)) -> the test year blended and scored batch by batch (gnn_tend.score's metrics on the raw fields).
+    spectra(year, ICs) -> ({name: zonal rfft of the z-anomaly (n, L, 67, H, nk)}, raw climatology); single:
+    suffix -> ingredient scored unblended. Returns res (arm -> metrics), W (arm -> names, field weights, weights),
+    the test ICs."""
+    t0 = time.time()
+    VY, TY = C.VAL_YEAR, C.TEST_YEAR
+    std, clim = S.std, S.clim
+    nlat, nlon = len(S.lat), len(S.lon)
+    nk = nlon // 2 + 1
+    w = np.cos(np.deg2rad(S.lat))
+    w = (w / w.mean())[:, None].astype(np.float32)
+    mk = torch.full((nk,), 2.0, dtype=torch.float64)
+    mk[0] = 1.0
+    if nlon % 2 == 0:
+        mk[-1] = 1.0
+    Wrk = (torch.as_tensor(w[:, 0]).double()[:, None] * mk[None]).to(gt.DEV)
+    sd = (std + R.EPS).astype(np.float32)[None, None, :, None, None]
+
+    def add_sums(SS, P):
+        for i_, x_ in enumerate(NAMES):
+            for y_ in NAMES[i_:]:
+                v = (P[x_] * P[y_].conj()).real.sum(0).double()
+                kk = key(x_, y_)
+                SS[kk] = v if kk not in SS else SS[kk] + v
+
+    def ics_of(y):
+        n = len(S.z[y])
+        ics = np.arange(0, n - L, a.ic_stride)
+        if y == VY:
+            ics = ics[ics >= 1]
+        return ics[:a.smoke] if a.smoke else ics
+
+    # 1-3. the validation year: sums of the cross spectra, then the weights of every arm
+    SS = {}
+    iv = ics_of(VY)
+    for i in range(0, len(iv), a.batch):
+        P, _ = spectra(VY, iv[i:i + a.batch])
+        add_sums(SS, P)
+        del P
+    print(json.dumps(dict(year=VY, ics=len(iv), sec=round(time.time() - t0))), flush=True)
+
+    W = {}
+    for arm, (names, bb, bg) in ARMS.items():
+        Rb, Kg = maps(nlat, nk, grp, bb, bg)
+        wt = solve_k(SS, names, Rb, Kg, Wrk)  # (L, C, B, G, K)
+        W[arm] = (names, torch.einsum("lcbgm,rb,kg->lcrkm", wt, Rb, Kg), wt)
+
+    # 4. the test year: blended and scored batch by batch (gnn_tend.score's metrics on the raw fields)
+    te = S.raw[TY]
+    regions = [np.abs(S.lat) < 20, S.lat >= 20, S.lat <= -20]
+    MEAN = ("gbias",)
+
+    def metrics(pred, j, cl):
+        truth = np.stack([np.asarray(te[int(i) + 1:int(i) + 1 + L], dtype=np.float32) for i in j])
+        err = pred - truth
+        out = dict(mse=(err ** 2 * w).mean((-2, -1)).astype(np.float32))
+        out["gbias"] = (err * w).mean((-2, -1)).sum(0) / (std + R.EPS)
+        pa, ta = pred - cl, truth - cl
+        out["acc"] = ((pa * ta * w).sum((-2, -1))
+                      / np.sqrt((pa ** 2 * w).sum((-2, -1)) * (ta ** 2 * w).sum((-2, -1)) + 1e-30)).astype(np.float32)
+        mf, mo = (pa * w).mean((-2, -1), dtype=np.float64), (ta * w).mean((-2, -1), dtype=np.float64)
+        vf = (pa ** 2 * w).mean((-2, -1), dtype=np.float64) - mf ** 2
+        vo = (ta ** 2 * w).mean((-2, -1), dtype=np.float64) - mo ** 2
+        cov = (pa * ta * w).mean((-2, -1), dtype=np.float64) - mf * mo
+        sf, so = np.sqrt(np.maximum(vf, 0)), np.sqrt(np.maximum(vo, 0))
+        out["dec"] = np.stack([(mf - mo) ** 2, (sf - so) ** 2, 2 * (sf * so - cov)], -1).astype(np.float32)
+        out["act"] = (sf / (so + 1e-30)).astype(np.float32)
+        out["mse_reg"] = np.stack([(err[:, :, :, r] ** 2 * w[r]).mean((-2, -1)) / w[r].mean() for r in regions],
+                                  -1).astype(np.float32)
+        return out
+
+    acc_ = {}
+    it_ = ics_of(TY)
+    for i in range(0, len(it_), a.batch):
+        j = it_[i:i + a.batch]
+        P, cl = spectra(TY, j)
+        preds = {sfx: P[nm] for sfx, nm in single.items()}
+        for arm, (names, wf, _) in W.items():
+            B = sum(P[nm] * wf[..., q].to(torch.complex64) for q, nm in enumerate(names))
+            preds[f"_{arm}"] = B
+        for sfx, B in preds.items():
+            an = torch.fft.irfft(B, n=nlon, dim=-1).cpu().numpy()
+            for q, v in metrics(an * sd + cl, j, cl).items():
+                acc_.setdefault(sfx, {}).setdefault(q, []).append(v)
+        del P, preds
+    res = {f"{a.tag}{sfx}" if sfx != "_core" else f"{gt.CORE}_alone":
+           {q: (sum(v) / len(it_)).astype(np.float32) if q in MEAN else np.concatenate(v) for q, v in d.items()}
+           for sfx, d in acc_.items()}
+    print(json.dumps(dict(year=TY, ics=len(it_), sec=round(time.time() - t0))), flush=True)
+
+    return res, W, it_
+
+
+def add_refs(a, res, it_):
+    """Arms of earlier raw score files in GNN_OUT with the same ICs and leads join the table."""
+    for f in a.refs:
+        q = f if os.path.isabs(f) else os.path.join(OUT, f)
+        if not os.path.exists(q):
+            print("reference missing:", q, flush=True)
+            continue
+        zr = np.load(q)
+        for k in sorted({x.split("__", 1)[0] for x in zr.files}):
+            if k in res or "~" in k:
+                continue
+            d = {x.split("__", 1)[1]: zr[x] for x in zr.files if x.split("__", 1)[0] == k}
+            if "mse" in d and d["mse"].shape[:2] == (len(it_), L):
+                res[k] = {x: v for x, v in d.items() if x in ("mse", "gbias", "acc", "dec", "act", "mse_reg")}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", default=None)  # default score_kmsf_<tag>
@@ -210,14 +321,6 @@ def main():
     nk = nlon // 2 + 1
     grp = groups_of(nk)
     gn = [gname(*g) for g in grp]
-    w = np.cos(np.deg2rad(S.lat))
-    w = (w / w.mean())[:, None].astype(np.float32)
-    mk = torch.full((nk,), 2.0, dtype=torch.float64)
-    mk[0] = 1.0
-    if nlon % 2 == 0:
-        mk[-1] = 1.0
-    Wrk = (torch.as_tensor(w[:, 0]).double()[:, None] * mk[None]).to(gt.DEV)
-    sd = (std + R.EPS).astype(np.float32)[None, None, :, None, None]
     i65 = torch.tensor(S65)
 
     def clim_of(j):
@@ -260,97 +363,10 @@ def main():
         return P, cl
 
     NAMES = ["g", "c", "k0", "kT", "ck0", "ckT", "y"]
-
-    def add_sums(SS, P):
-        for i_, x_ in enumerate(NAMES):
-            for y_ in NAMES[i_:]:
-                v = (P[x_] * P[y_].conj()).real.sum(0).double()
-                kk = key(x_, y_)
-                SS[kk] = v if kk not in SS else SS[kk] + v
-
-    def ics_of(y):
-        n = len(S.z[y])
-        ics = np.arange(0, n - L, a.ic_stride)
-        if y == VY:
-            ics = ics[ics >= 1]
-        return ics[:a.smoke] if a.smoke else ics
-
-    # 1-3. the validation year: sums of the cross spectra, then the weights of every arm
-    SS = {}
-    iv = ics_of(VY)
-    for i in range(0, len(iv), a.batch):
-        P, _ = spectra(VY, iv[i:i + a.batch])
-        add_sums(SS, P)
-        del P
-    print(json.dumps(dict(year=VY, ics=len(iv), sec=round(time.time() - t0))), flush=True)
-
-    W = {}
-    for arm, (names, bb, bg) in ARMS.items():
-        Rb, Kg = maps(nlat, nk, grp, bb, bg)
-        wt = solve_k(SS, names, Rb, Kg, Wrk)  # (L, C, B, G, K)
-        W[arm] = (names, torch.einsum("lcbgm,rb,kg->lcrkm", wt, Rb, Kg), wt)
-
-    # the share of the truth each arm explains on the validation year, z500 and the 65-channel mean (rho per lead)
-    names_c = list(gt.contract.CHANNEL_NAMES)
-    iz = names_c.index("z500")
-
-    # 4. the test year: blended and scored batch by batch (gnn_tend.score's metrics on the raw fields)
-    te = S.raw[TY]
-    regions = [np.abs(S.lat) < 20, S.lat >= 20, S.lat <= -20]
-    MEAN = ("gbias",)
-
-    def metrics(pred, j, cl):
-        truth = np.stack([np.asarray(te[int(i) + 1:int(i) + 1 + L], dtype=np.float32) for i in j])
-        err = pred - truth
-        out = dict(mse=(err ** 2 * w).mean((-2, -1)).astype(np.float32))
-        out["gbias"] = (err * w).mean((-2, -1)).sum(0) / (std + R.EPS)
-        pa, ta = pred - cl, truth - cl
-        out["acc"] = ((pa * ta * w).sum((-2, -1))
-                      / np.sqrt((pa ** 2 * w).sum((-2, -1)) * (ta ** 2 * w).sum((-2, -1)) + 1e-30)).astype(np.float32)
-        mf, mo = (pa * w).mean((-2, -1), dtype=np.float64), (ta * w).mean((-2, -1), dtype=np.float64)
-        vf = (pa ** 2 * w).mean((-2, -1), dtype=np.float64) - mf ** 2
-        vo = (ta ** 2 * w).mean((-2, -1), dtype=np.float64) - mo ** 2
-        cov = (pa * ta * w).mean((-2, -1), dtype=np.float64) - mf * mo
-        sf, so = np.sqrt(np.maximum(vf, 0)), np.sqrt(np.maximum(vo, 0))
-        out["dec"] = np.stack([(mf - mo) ** 2, (sf - so) ** 2, 2 * (sf * so - cov)], -1).astype(np.float32)
-        out["act"] = (sf / (so + 1e-30)).astype(np.float32)
-        out["mse_reg"] = np.stack([(err[:, :, :, r] ** 2 * w[r]).mean((-2, -1)) / w[r].mean() for r in regions],
-                                  -1).astype(np.float32)
-        return out
-
-    single = {"": "g", "_core": "c", "_k0": "k0"}  # the raw ingredients, unblended (the model itself = rerun)
-    acc_ = {}
-    it_ = ics_of(TY)
-    for i in range(0, len(it_), a.batch):
-        j = it_[i:i + a.batch]
-        P, cl = spectra(TY, j)
-        preds = {sfx: P[nm] for sfx, nm in single.items()}
-        for arm, (names, wf, _) in W.items():
-            B = sum(P[nm] * wf[..., q].to(torch.complex64) for q, nm in enumerate(names))
-            preds[f"_{arm}"] = B
-        for sfx, B in preds.items():
-            an = torch.fft.irfft(B, n=nlon, dim=-1).cpu().numpy()
-            for q, v in metrics(an * sd + cl, j, cl).items():
-                acc_.setdefault(sfx, {}).setdefault(q, []).append(v)
-        del P, preds
-    res = {f"{a.tag}{sfx}" if sfx != "_core" else f"{gt.CORE}_alone":
-           {q: (sum(v) / len(it_)).astype(np.float32) if q in MEAN else np.concatenate(v) for q, v in d.items()}
-           for sfx, d in acc_.items()}
-    print(json.dumps(dict(year=TY, ics=len(it_), sec=round(time.time() - t0))), flush=True)
-
-    for f in a.refs:
-        q = f if os.path.isabs(f) else os.path.join(OUT, f)
-        if not os.path.exists(q):
-            print("reference missing:", q, flush=True)
-            continue
-        zr = np.load(q)
-        for k in sorted({x.split("__", 1)[0] for x in zr.files}):
-            if k in res or "~" in k:
-                continue
-            d = {x.split("__", 1)[1]: zr[x] for x in zr.files if x.split("__", 1)[0] == k}
-            if "mse" in d and d["mse"].shape[:2] == (len(it_), L):
-                res[k] = {x: v for x, v in d.items() if x in ("mse", "gbias", "acc", "dec", "act", "mse_reg")}
-
+    single = {"": "g", "_core": "c", "_k0": "k0"}  # the raw ingredients, unblended
+    res, W, it_ = blend_score(a, S, spectra, NAMES, ARMS, single, grp)
+    iz = list(gt.contract.CHANNEL_NAMES).index("z500")
+    add_refs(a, res, it_)
     T = f"{a.tag}_kmsf_sb"
     pairs = [f"{T}:{a.tag}_msf_sb", f"{T}:{a.tag}", f"{T}:{a.tag}_kmsf_nc", f"{T}:{a.tag}_kmsf_k0",
              f"{T}:{a.tag}_kmsf_uni", f"{a.tag}_msf_sb:{a.tag}", f"{a.tag}_kcore_sb:{gt.CORE}_alone",

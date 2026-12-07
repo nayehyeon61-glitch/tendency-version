@@ -11,6 +11,7 @@
 #   5. score_gnn the GNN's 2017 rollouts (reference rows)
 #   6. msf_gnp   gnp_msf_sb (gnn_msf.py, the reference blend)
 #   7. kmsf_gnp  gnp_kmsf_sb (gnn_kmsf.py: + the kernel core = the record's transfer kernel on the forecast)
+#   8. isl_gnp   the Kalman island between gnp and the core at day 5 (gnn_isl.py), blended the same way
 #
 #   FPK_REPO=../flow_p_kenel_model PGCFM_REPO=../physical_guide_flowmatching bash run_kmsf_5p625.sh
 # Every step is skipped when its result exists; DRYRUN=1 prints the commands.
@@ -31,7 +32,7 @@ THREADS=${THREADS:-4}; BATCH=${BATCH:-8}
 CORE_ITERS=${CORE_ITERS:-2000}; GNN_ITERS=${GNN_ITERS:-2000}; ARM_ITERS=${ARM_ITERS:-1000}
 SCORE_BATCH=${SCORE_BATCH:-4}; IC_STRIDE=${IC_STRIDE:-3}
 KMSF_ARGS=${KMSF_ARGS:-}
-STEPS=${STEPS:-"data core gnn g0 gnf0 gnp score_gnn msf_gnp kmsf_gnp"}
+STEPS=${STEPS:-"data core gnn g0 gnf0 gnp score_gnn msf_gnp kmsf_gnp isl_gnp"}
 case "$GNN_DATA" in /*) D=$GNN_DATA ;; *) D=$PGCFM_REPO/$GNN_DATA ;; esac
 O=$GNN_OUT; B=$GNN_BASE
 [ "${DRYRUN:-0}" = 1 ] || mkdir -p "$O"
@@ -66,4 +67,7 @@ has msf_gnp && step msf_gnp "$O/score_msf_gnp.json" $PY "$HERE/gnn_msf.py" --tag
 has kmsf_gnp && step kmsf_gnp "$O/score_kmsf_gnp.json" $PY "$HERE/gnn_kmsf.py" --tag gnp --name score_kmsf_gnp \
                                      --refs score_gnn_raw.npz score_msf_gnp_raw.npz --batch "$SCORE_BATCH" \
                                      --ic-stride "$IC_STRIDE" --threads "$THREADS" $KMSF_ARGS
-echo "[kmsf] done: $O/score_kmsf_gnp.json"
+has isl_gnp && step isl_gnp "$O/score_isl_gnp.json" $PY "$HERE/gnn_isl.py" --tag gnp --name score_isl_gnp \
+                                     --refs score_gnn_raw.npz score_kmsf_gnp_raw.npz --batch "$SCORE_BATCH" \
+                                     --ic-stride "$IC_STRIDE" --threads "$THREADS"
+echo "[kmsf] done: $O/score_kmsf_gnp.json, $O/score_isl_gnp.json"
