@@ -21,6 +21,7 @@ cores alone and the record kernel's features.
     python gnn_d3.py roll  --core core_sfmz8 --name c2                            # a core alone
     python gnn_d3.py xfer  --core core_mfmz8 --years 2017       # a core alone, scored (winds poleward of 60 deg apart);
                                                                 # GNN_DATA = a finer grid: the same weights there
+    python gnn_d3.py geom  --core core_mfmz8 --years 2017       # the geometry a manifold core has learned
 """
 
 import argparse
@@ -288,9 +289,65 @@ def cmd_xfer(a):
         print(k, {q: [v[i] for i in (0, 2, 4, 9)] for q, v in out[k].items()}, flush=True)
 
 
+def cmd_geom(a):
+    """The geometry a manifold core (pgcfm.manifold_core) has learned, read at the first tendency evaluation of
+    forecasts from ICs through the year: per metric block and metric tensor G = e^s (I + w w^T) with drift b, the
+    time mean and the time std of the log scale s, the mean tensor <w w^T> (anisotropy and its direction), the mean
+    drift, the part that depends on the position only, and how the drift is made of the winds of the levels.
+    -> GNN_OUT/geom_<core>.npz (maps on the grid, vectors as (east, north))."""
+    torch.set_num_threads(a.threads)
+    y = a.years[-1]
+    S = gt.setup([y])
+    z = S.z[y]
+    core = CoreBase(R.build_core(S.ra, S.mean, S.std, S.inc, S.lat, tag=a.core), stateful=True)
+    trunk = core.core.net.trunk
+    seen = []
+    hook = trunk.register_forward_hook(lambda m, inp, out: seen.append(inp[0].detach()) if not seen else None)
+    ics = np.arange(8, len(z) - L, a.ic_stride)
+    acc, n = {}, 0
+
+    def en(v):  # (theta, phi) components -> (east, north)
+        return torch.stack([v[:, :, 1], -v[:, :, 0]], 2)
+
+    with torch.no_grad():
+        for i in range(0, len(ics), a.batch):
+            j = ics[i:i + a.batch]
+            seen.clear()
+            stage1(core, z, j, 1)
+            for k, (s_, w, b) in enumerate(trunk.geometry(seen[0])):
+                w, b = en(w), en(b)
+                ww = torch.stack([w[:, :, 0] ** 2, w[:, :, 0] * w[:, :, 1], w[:, :, 1] ** 2], 2)  # xx, xy, yy
+                for nm, v in (("s", s_), ("s2", s_ ** 2), ("ww", ww), ("b", b), ("b2", (b ** 2).sum(2))):
+                    acc[k, nm] = acc.get((k, nm), 0) + v.sum(0).double()
+            n += len(j)
+        hook.remove()
+        out = dict(lat=S.lat, lon=S.lon, ics=n)
+        geom = trunk.geom_of((len(S.lat), len(S.lon)))
+        for k, blk in enumerate(trunk.blocks):
+            m = {nm: (acc[k, nm] / n).float() for nm in ("s", "s2", "ww", "b", "b2")}
+            zero = torch.zeros(1, blk.C, len(S.lat), len(S.lon))
+            zc = torch.zeros(1, blk.steer.shape[-1], geom.L, geom.L, dtype=torch.complex64)
+            s0, w0, b0 = blk.fields(geom, zero, (zc, zc))  # no state, no wind: the position-only geometry
+            out.update({f"b{k}_s_mean": m["s"].numpy(), f"b{k}_s_std": (m["s2"] - m["s"] ** 2).clamp_min(0).sqrt().numpy(),
+                        f"b{k}_ww": m["ww"].numpy(), f"b{k}_drift_mean": m["b"].numpy(),
+                        f"b{k}_drift_rms": m["b2"].sqrt().numpy(), f"b{k}_s_static": s0[0].numpy(),
+                        f"b{k}_w_static": en(w0)[0].numpy(), f"b{k}_drift_static": en(b0)[0].numpy(),
+                        f"b{k}_steer": blk.steer.detach().numpy()})
+            ani = m["ww"][:, 0] + m["ww"][:, 2]  # <|w|^2>: G's long axis is 1 + |w|^2 times its short one
+            wl = torch.as_tensor(np.cos(np.deg2rad(S.lat)), dtype=torch.float32).view(1, -1, 1)
+            gm = lambda v: [round(float(q), 3) for q in (v * wl).mean((-2, -1)) / wl.mean()]  # noqa: E731
+            print(json.dumps(dict(block=k, s_mean=gm(m["s"]), s_space_std=gm((m["s"] - (m["s"] * wl).mean((-2, -1), keepdim=True) / wl.mean()) ** 2),
+                                  s_time_std=gm(torch.as_tensor(out[f"b{k}_s_std"])), w2_mean=gm(ani),
+                                  w2_zonal_share=gm(m["ww"][:, 0]) , drift_rms=gm(torch.as_tensor(out[f"b{k}_drift_rms"])),
+                                  steer_drift=[[round(float(q), 2) for q in r] for r in blk.steer[0]])), flush=True)
+    p = os.path.join(OUT, f"geom_{a.core}.npz")
+    np.savez_compressed(p, **out)
+    print(json.dumps(dict(out=p, ics=n)), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "xfer"])
+    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "xfer", "geom"])
     p.add_argument("--rows", type=int, default=32, help="xfer: latitudes of the grid the core was trained on")
     p.add_argument("--core", default=None, help="roll: a tendency core's tag (alone) instead of a GNN")
     p.add_argument("--tag", default="gnn_ro", help="meas: the GNN (no core) whose forecast is the measurement")
@@ -304,7 +361,7 @@ def main():
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
-    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "xfer": cmd_xfer}[a.cmd](a)
+    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "xfer": cmd_xfer, "geom": cmd_geom}[a.cmd](a)
 
 
 if __name__ == "__main__":
