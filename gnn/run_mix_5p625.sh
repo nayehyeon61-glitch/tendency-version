@@ -241,11 +241,12 @@ if has coreA; then
     step roll_cA "$O/cA_${GNN_TEST_YEAR}.npy" $D roll --core core_sfmz8 --name cA --threads "$THREADS"
 fi
 has mix2 && step mix2 "$O/score_mix2_gnpS.json" $PY "$HERE/gnn_kmsf.py" --tag gnpS --name score_mix2_gnpS \
-    --extra d3=d3g gro=gro cA=cA cB=cB \
+    --extra d3=d3g d3B=d3B gro=gro cA=cA cB=cB \
     --arm mix2_sb=g,c,k0,kT,d3,gro,cA,cB mix2_noA=g,c,k0,kT,d3,gro,cB mix2_noB=g,c,k0,kT,d3,gro,cA \
           mix2_noAB=g,c,k0,kT,d3,gro mix_A=g,c,k0,kT,cA mix_B=g,c,k0,kT,cB \
+          mix3_noB=g,c,k0,kT,d3,d3B mix4_A=g,c,k0,kT,d3,d3B,cA \
     --refs score_mix1_gnpS_raw.npz $REFS \
     --pairs gnpS_mix2_sb:gnpS_mix_sb gnpS_mix2_sb:gnpS_mix2_noA gnpS_mix2_sb:gnpS_mix2_noB gnpS_mix2_sb:gnpS_mix2_noAB \
-            gnpS_mix_B:gnpS_mix_A cB:cA cA:${GNN_CORE}_alone cB:${GNN_CORE}_alone \
+            gnpS_mix_B:gnpS_mix_A cB:cA cA:${GNN_CORE}_alone cB:${GNN_CORE}_alone gnpS_mix4_A:gnpS_mix3_noB \
     --batch 4 --ic-stride 3 --threads "$THREADS"
 echo "[mix] done: $O/score_mix1_gnpS.json $O/score_lag_gnpS.json $O/score_ens_gnpS.json $O2/score_mix_gnp2.json $O/score_mix3_gnpS.json $O/score_mix2_gnpS.json"
