@@ -218,14 +218,95 @@ def graph_of(S):
     return _graph["g"]
 
 
-def core_of(S):
-    """The frozen tendency core of the folder (one instance: a memory core is stepped along one trajectory)."""
+class MultiCoreBase:
+    """Two frozen cores in the physical track (the multi core inside the GNN, 2026-12-07): both step the state they
+    are given, each with its own memory, and their days are mixed per channel, c = c2 + w (c1 - c2), w from the
+    day-1 least squares of the validation year (fitw2). In a rollout the mixed day is what the GNN reads and what
+    both cores see next, as in the KAI loop of two cores (physical_guide_flowmatching docs/kai_tendency.md 7.8)."""
+
+    def __init__(self, bases, w):
+        self.bases, self.w = bases, w
+        self.mem = max(b.mem for b in bases)
+        self.core = bases[0].core
+
+    def start(self, history, doy, x0):
+        for b in self.bases:
+            h = None if history is None or not b.mem else history[:, history.shape[1] - b.mem:]
+            b.start(h, doy, x0)
+
+    def __call__(self, x, doy, tisr_next=None, prev=None):
+        c1 = self.bases[0](x, doy, tisr_next, prev)
+        c2 = self.bases[1](x, doy, tisr_next, prev)
+        return c2 + self.w * (c1 - c2)
+
+
+def _base_core(S, tag):
+    core = R.build_core(S.ra, S.mean, S.std, S.inc, S.lat, tag=tag)
+    assert core.opts.get("gfeat"), f"{tag} has no physical terms (the owner's rule: a core WITH G(x))"
+    core.grad_ckpt = C.CKPT  # a day's substeps are recomputed in the backward pass (rollout training)
+    return CoreBase(core, stateful=True)
+
+
+W2 = "core2_w.json"
+
+
+def core_of(S, single=False):
+    """The frozen tendency core of the folder (one instance: a memory core is stepped along one trajectory); with
+    GNN_CORE2 the two-core track (MultiCoreBase). ``single``: the cores one by one, (core, core2 or None)."""
     if "core" not in _graph:
-        core = R.build_core(S.ra, S.mean, S.std, S.inc, S.lat, tag=CORE)
-        assert core.opts.get("gfeat"), f"{CORE} has no physical terms (the owner's rule: a core WITH G(x))"
-        core.grad_ckpt = C.CKPT  # a day's substeps are recomputed in the backward pass (rollout training)
-        _graph["core"] = CoreBase(core, stateful=True)
+        _graph["core1"] = _base_core(S, CORE)
+        _graph["core2"] = _base_core(S, C.CORE2) if C.CORE2 else None
+        if C.CORE2 and os.path.exists(os.path.join(OUT, W2)):
+            with open(os.path.join(OUT, W2)) as f:
+                js = json.load(f)
+            assert (js["core"], js["core2"]) == (CORE, C.CORE2), js
+            w = torch.full((1, len(js["w67"]), 1, 1), 0.5)
+            w[0, :, 0, 0] = torch.as_tensor(js["w67"])
+            _graph["core"] = MultiCoreBase([_graph["core1"], _graph["core2"]], w.to(DEV))
+        else:
+            _graph["core"] = _graph["core1"]  # (fitw2 builds the weight from the two cores one by one)
+    if single:
+        return _graph["core1"], _graph["core2"]
+    if C.CORE2:
+        assert isinstance(_graph["core"], MultiCoreBase), f"GNN_CORE2 set: run `gnn_tend.py fitw2` first ({W2})"
     return _graph["core"]
+
+
+def fitw2(a):
+    """The two cores' per-channel weight in c2 + w (c1 - c2): day 1 of the validation year, area weights,
+    w = sum (c1 - c2)(y - c2) / sum (c1 - c2)^2 clipped to [0, 1] -> GNN_OUT/core2_w.json."""
+    torch.set_num_threads(a.threads)
+    assert C.CORE2, "GNN_CORE2"
+    S = setup([C.VAL_YEAR])
+    z = S.z[C.VAL_YEAR]
+    c1, c2 = core_of(S, single=True)
+    w = torch.as_tensor(np.cos(np.deg2rad(S.lat)), dtype=torch.float32, device=DEV).view(1, 1, -1, 1)
+    idx = np.arange(1, len(z) - 1, a.step)
+    num, den, e1, e2 = (torch.zeros(65, dtype=torch.float64, device=DEV) for _ in range(4))
+    with torch.no_grad():
+        for i in range(0, len(idx), a.batch):
+            j = idx[i:i + a.batch]
+            x, tgt = z[j], z[j + 1]
+            f = []
+            for b in (c1, c2):
+                b.start(hist_of(z, j, b.mem) if b.mem else None, days(j), x)
+                f.append(b(x, days(j), tgt[:, TISR])[:, S65])
+            y = tgt[:, S65]
+            d = f[0] - f[1]
+            num += (d * (y - f[1]) * w).sum((0, 2, 3)).double()
+            den += (d ** 2 * w).sum((0, 2, 3)).double()
+            e1 += ((y - f[0]) ** 2 * w).sum((0, 2, 3)).double()
+            e2 += ((y - f[1]) ** 2 * w).sum((0, 2, 3)).double()
+    g = (num / den.clamp_min(1e-12)).clamp(0, 1)
+    mix = e2 - 2 * g * num + g ** 2 * den
+    w67 = np.full(len(contract.CHANNEL_NAMES), 0.5)
+    w67[np.asarray(S65)] = g.cpu().numpy()
+    out = dict(core=CORE, core2=C.CORE2, w65=g.float().tolist(), w67=w67.tolist(), days=len(idx),
+               mean_w_core1=float(g.mean()), core2_over_core1_mse_day1=float((e2 / e1).mean()),
+               mix_over_core1_mse_day1=float((mix / e1).mean()))
+    with open(os.path.join(OUT, W2), "w") as f:
+        json.dump(out, f)
+    print(json.dumps({k: v for k, v in out.items() if not isinstance(v, list)}), flush=True)
 
 
 def new_gnn(cls, S, seed, **kw):
@@ -548,7 +629,7 @@ def score_args(p):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["train", "fitg0", "score"])
+    p.add_argument("cmd", choices=["train", "fitg0", "fitw2", "score"])
     p.add_argument("--tag")
     p.add_argument("--arm", choices=list(ARMS))
     p.add_argument("--init")
@@ -566,7 +647,7 @@ def main():
     p.add_argument("--threads", type=int, default=4)
     score_args(p)
     a = p.parse_args()
-    {"train": train, "fitg0": fitg0, "score": score}[a.cmd](a)
+    {"train": train, "fitg0": fitg0, "fitw2": fitw2, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":

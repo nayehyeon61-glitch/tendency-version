@@ -5,6 +5,7 @@
     GNN_BASE         the KAI run folder of the same training years: stats.npz (normalization, climatology) and the
                      frozen tendency core's checkpoint (<GNN_CORE>.pt); its scores are the references of the scoring
     GNN_OUT          outputs of the GNN arms (checkpoints, logs, scores)
+    GNN_CORE2        optional second core's tag (in GNN_BASE): the physical track mixes the two cores' days
     GNN_CORE         the tendency core's tag (a core WITH the physical terms: core + / its multi-scale variant)
     GNN_TRAIN_YEARS  "1980-2011" or "2012 2013 2014 2015";  GNN_VAL_YEAR, GNN_TEST_YEAR
     GNN_ARCH         1p5 (hidden 192, 6 heads, 4 levels, k 8/8/8/24: the uploaded configs/architecture/gnn/1p5_h192)
@@ -45,6 +46,9 @@ DATA = _path("GNN_DATA", "data/era5_1p5_daily")
 BASE = _path("GNN_BASE", "runs/kaiplus_1p5_daily_32y")
 OUT = _path("GNN_OUT", "runs/gnn_1p5_daily_32y")
 CORE = os.environ.get("GNN_CORE", "core_plus_u64")
+# a second frozen core in the physical track (2026-12-07, the multi core inside the GNN): both cores step the same
+# state every day and their days are mixed per channel with the weight of core2_w.json (gnn_tend.py fitw2)
+CORE2 = os.environ.get("GNN_CORE2", "")
 TRAIN_YEARS = _years(os.environ.get("GNN_TRAIN_YEARS", "1980-2011"))
 VAL_YEAR = int(os.environ.get("GNN_VAL_YEAR", 2016))
 TEST_YEAR = int(os.environ.get("GNN_TEST_YEAR", 2017))
