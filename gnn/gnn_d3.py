@@ -320,6 +320,35 @@ def cmd_ens(a):
                               sec=round(time.time() - t0), out=p)), flush=True)
 
 
+def cmd_pers(a):
+    """Persistence as a blend ingredient (the slow part a rollout of daily steps damps away): the mean anomaly of
+    the --win days up to the IC (--win 1: the IC's own anomaly), kept on every lead's climatology; the blend's
+    weights are its damping per scale. The days before the year's first come from the year before."""
+    S = gt.setup(sorted(set(a.years) | {y - 1 for y in a.years}), raw=True)
+    zclim = R.zscore(np.asarray(S.clim, np.float32), S.mean, S.std)
+    nc_, W = len(zclim) - 1, max(a.win)
+    for y in a.years:
+        raw, prv = S.raw[y], S.raw[y - 1]
+        n, m = len(raw), len(prv)
+        an = np.concatenate([
+            R.zscore(np.asarray(prv[m - W:], np.float32), S.mean, S.std) - zclim[np.minimum(np.arange(m - W, m), nc_)],
+            R.zscore(np.asarray(raw, np.float32), S.mean, S.std) - zclim[np.minimum(np.arange(n), nc_)]])
+        cs = np.concatenate([np.zeros_like(an[:1], np.float64), np.cumsum(an, 0, dtype=np.float64)])
+        ics = np.arange(0, n - L, a.ic_stride)
+        if y == C.VAL_YEAR:
+            ics = ics[ics >= 1]
+        for w in a.win:
+            out = np.zeros((len(ics), L) + tuple(an.shape[1:]), np.float16)
+            for i, j in enumerate(ics):  # day j of the year = row j + W of an; the window ends on the IC
+                pm = ((cs[j + W + 1] - cs[j + W + 1 - w]) / w).astype(np.float32)
+                out[i] = zclim[np.minimum(j + 1 + np.arange(L), nc_)] + pm
+            p = os.path.join(OUT, f"{a.name}{w}_{y}.npy")
+            np.save(p + ".tmp.npy", out)
+            os.replace(p + ".tmp.npy", p)
+            np.save(os.path.join(OUT, f"{a.name}{w}_{y}_ics.npy"), ics)
+            print(json.dumps(dict(year=y, win=w, ics=len(ics), out=p)), flush=True)
+
+
 def cmd_avg(a):
     """The mean of stored forecasts (--names, the same ICs) as one blend ingredient --name (a lagged average)."""
     for y in a.years:
@@ -469,7 +498,8 @@ def cmd_geom(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "ens", "avg", "xfer", "geom"])
+    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "ens", "avg", "pers", "xfer", "geom"])
+    p.add_argument("--win", type=int, nargs="+", default=[1], help="pers: days of the mean anomaly (one file each)")
     p.add_argument("--pairs", type=int, default=8, help="ens: antithetic pairs of members")
     p.add_argument("--alpha", type=float, default=1.0, help="ens: size of the perturbation in analysis errors")
     p.add_argument("--err-year", type=int, default=C.VAL_YEAR, help="ens: the year of the error archive")
@@ -491,7 +521,7 @@ def main():
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
-    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "ens": cmd_ens, "avg": cmd_avg, "xfer": cmd_xfer, "geom": cmd_geom}[a.cmd](a)
+    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "ens": cmd_ens, "avg": cmd_avg, "pers": cmd_pers, "xfer": cmd_xfer, "geom": cmd_geom}[a.cmd](a)
 
 
 if __name__ == "__main__":
