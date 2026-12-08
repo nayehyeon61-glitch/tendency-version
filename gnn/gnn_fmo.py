@@ -237,6 +237,8 @@ class LibVal:
 
     def __call__(self, x, day, pred=None):
         n, out = len(self.r), []
+        if self.year == C.VAL_YEAR and self.w <= BUF:
+            raise ValueError(f"--window {self.w} <= BUF {BUF}: no residual day of {C.VAL_YEAR} is eligible")
         for d in np.asarray(day):
             while True:
                 k = int(np.clip(d + self.rng.integers(-self.w, self.w + 1), 1, n - 2))

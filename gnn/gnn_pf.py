@@ -88,7 +88,7 @@ def main():
             am = np.zeros((n, X.shape[0], L) + X.shape[-2:], np.float32)
         dd = np.minimum(k + 1 + np.arange(L), nc_)
         am[i] = X[:, :, c] - zclim[dd][None]
-        tr = np.stack([z[int(k) + 1 + l].numpy() for l in range(L)])  # (L, 67, H, W)
+        tr = np.stack([z[int(k) + 1 + l].float().cpu().numpy() for l in range(L)])  # (L, 67, H, W)
         at[i] = tr[:, c] - zclim[dd]
         for s, D in srcs:
             if s == "truth":

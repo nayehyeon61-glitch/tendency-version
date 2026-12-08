@@ -85,6 +85,8 @@ class Lib:
     def __call__(self, day, anti):
         n, out = len(self.r), []
         dd = np.asarray(day)[::2] if anti else np.asarray(day)
+        if self.year == self.ay and self.w <= BUF:
+            raise ValueError(f"--window {self.w} <= BUF {BUF}: no error day of {self.ay} is eligible")
         for d in dd:
             while True:
                 k = int(np.clip(d + self.rng.integers(-self.w, self.w + 1), 1, n - 2))
@@ -132,17 +134,17 @@ def cmd_fore(a):
                 for k in range(a.days):
                     x = core(x, doy + k, tis[:, k])
                     if a.alpha1 > 0:
-                        x = x + a.alpha1 * l1(j + k, a.anti).to(x.dtype)
+                        x = x + a.alpha1 * l1(j + k, a.anti).to(x.device, x.dtype)
                     seq.append(x)
-                yv = torch.from_numpy(np.asarray(meas[j], np.float32))
-                xa = x + K * (yv - x)
+                yv = torch.from_numpy(np.asarray(meas[j], np.float32)).to(x.device, x.dtype)
+                xa = x + K.to(x.device, x.dtype) * (yv - x)
                 seq[-1] = xa
                 D3.hand_memory(core.core, s2.core)
                 x = xa
                 for k in range(a.days, L):
                     x = s2(x, doy + k, tis[:, k])
                     if a.alpha2 > 0:
-                        x = x + a.alpha2 * l2(j + k, a.anti).to(x.dtype)
+                        x = x + a.alpha2 * l2(j + k, a.anti).to(x.device, x.dtype)
                     seq.append(x)
                 f = torch.stack(seq, 1).float().view(b, M, L, *x.shape[1:]).cpu()
                 out[i:i + b] = f.mean(1).numpy().astype(np.float16)
