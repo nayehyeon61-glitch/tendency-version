@@ -18,11 +18,19 @@
 #                 (1200 it), the chain's 10-day forecasts of 2016 / 2017
 #   9. mix1       gnn_ro's rollouts; every ingredient in one scale blend and the arms without one of them
 #                 (gnn_kmsf.py --extra / --arm)
-#  10. gnp2       gnp with two cores in the physical track (GNN_CORE2 = core_mfmz8: gnn_tend.py fitw2), trained and
+#  10. lag        the lagged ensemble: gnpS and the D3 chain from the ICs 1-4 days earlier for the same valid days
+#                 (gnn_d3.py --lag), each and their means as blend ingredients
+#  11. ens        members at the island (gnn_d3.py ens: x_a +- alpha e, e = analysis errors of other days of the
+#                 validation year; the second stage carries each, days 6-10 = the members' mean): what a sampler
+#                 of the analysis error (e.g. flow matching) placed at the island could add at most; alone and
+#                 in the blend
+#  12. gnp2       gnp with two cores in the physical track (GNN_CORE2 = core_mfmz8: gnn_tend.py fitw2), trained and
 #                 blended with the same ingredients
-#  11. coreA      the functional core core_sfmz8 (pgcfm.sfno_core: L u + SFNO(u)), 2000 it, the control of 2.; alone,
+#  13. d3B        the D3 island built on the manifold core (B -> island -> a second stage of B trained behind it),
+#                 blended next to the CNN core's island
+#  14. coreA      the functional core core_sfmz8 (pgcfm.sfno_core: L u + SFNO(u)), 2000 it, the control of 2.; alone,
 #                 on the fine grid, its rollouts
-#  12. mix2       the blend with both functional cores (the share of A against B)
+#  15. mix2       the blend with both functional cores (the share of A against B)
 #
 #   FPK_REPO=../flow_p_kenel_model PGCFM_REPO=../physical_guide_flowmatching GNN_BASE=<runs>/kfc5 bash run_mix_5p625.sh
 # Every step is skipped when its result exists; DRYRUN=1 prints the commands. One job at a time: a core's training
@@ -45,7 +53,7 @@ GNN_MORE=${GNN_MORE:-6000}; GNN_MORE2=${GNN_MORE2:-8000}; RO_ITERS=${RO_ITERS:-1
 CORE_ITERS=${CORE_ITERS:-2000}; S2_ITERS=${S2_ITERS:-1200}
 OLD=${OLD:-$GNN_BASE/gnn}   # the folder of run_kmsf_5p625.sh's GNN chain (the reference rows)
 O2=${GNN_OUT2:-$GNN_BASE/gs2}; CORE2=${CORE2:-core_mfmz8}
-STEPS=${STEPS:-"gnn coreB coreBchk gnn16 gnn_ro gnpS scores d3 mix1 gnp2 coreA mix2"}
+STEPS=${STEPS:-"gnn coreB coreBchk gnn16 gnn_ro gnpS scores d3 mix1 lag ens gnp2 d3B coreA mix2"}
 O=$GNN_OUT; B=$GNN_BASE
 [ "${DRYRUN:-0}" = 1 ] || mkdir -p "$O"
 has() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -129,6 +137,41 @@ if has mix1; then
                 gnpS_mix_sb:gnpS_mix_nok cB:${GNN_CORE}_alone d3g:${GNN_CORE}_alone d3g:gro \
         --batch 4 --ic-stride 3 --threads "$THREADS"
 fi
+KM="$PY $HERE/gnn_kmsf.py --tag gnpS"
+if has lag; then
+    LB="g,c,k0,kT,d3,cB"
+    for m in 1 2 3 4; do
+        step "fore_dL$m" "$O/dL${m}_${GNN_TEST_YEAR}.npy" $D fore --meas gnn_ro --stage2 core_s2g --lag $m \
+            --name "dL$m" --threads "$THREADS"
+        step "roll_gL$m" "$O/gL${m}_${GNN_TEST_YEAR}.npy" $D roll --tag gnpS --lag $m --name "gL$m" \
+            --threads "$THREADS"
+    done
+    step avg_dLa "$O/dLa_${GNN_TEST_YEAR}.npy" $D avg --names dL1 dL2 dL3 dL4 --name dLa
+    step avg_gLa "$O/gLa_${GNN_TEST_YEAR}.npy" $D avg --names gL1 gL2 gL3 gL4 --name gLa
+    step lag "$O/score_lag_gnpS.json" $KM --name score_lag_gnpS \
+        --extra d3=d3g cB=cB gL1=gL1 gL2=gL2 gL3=gL3 gL4=gL4 dL1=dL1 dL2=dL2 dL3=dL3 dL4=dL4 gLa=gLa dLa=dLa \
+        --arm lag_sb=$LB,gL1,gL2,gL3,gL4,dL1,dL2,dL3,dL4 laga_sb=$LB,gLa,dLa lag1_sb=$LB,gL1,dL1 \
+              lag13_sb=$LB,gL1,gL3,dL1,dL3 lagd_sb=$LB,dL1,dL2,dL3,dL4 lagg_sb=$LB,gL1,gL2,gL3,gL4 \
+        --refs score_mix1_gnpS_raw.npz $REFS \
+        --pairs gnpS_lag_sb:gnpS_mix_sb gnpS_laga_sb:gnpS_mix_sb gnpS_lag1_sb:gnpS_mix_sb \
+                gnpS_lag13_sb:gnpS_mix_sb gnpS_lagd_sb:gnpS_mix_sb gnpS_lagg_sb:gnpS_mix_sb \
+                gnpS_lag_sb:gnpS_laga_sb gnpS_lag_sb:gnp_kmsf_sb \
+        --batch 4 --ic-stride 3 --threads "$THREADS"
+fi
+if has ens; then
+    EN="$D ens --meas gnn_ro --stage2 core_s2g --threads $THREADS"
+    step ens0 "$O/d3E0_${GNN_TEST_YEAR}.npy" $EN --alpha 0 --pairs 1 --name d3E0 --years "$GNN_TEST_YEAR"  # = d3g
+    step ens1 "$O/d3E_${GNN_TEST_YEAR}.npy"  $EN --alpha 1 --pairs 8 --name d3E
+    step ensh "$O/d3Eh_${GNN_TEST_YEAR}.npy" $EN --alpha 0.5 --pairs 8 --name d3Eh
+    step mixens "$O/score_ens_gnpS.json" $KM --name score_ens_gnpS \
+        --extra d3=d3g gro=gro cB=cB d3E=d3Eh d3E1=d3E \
+        --arm mixr_sb=g,c,k0,kT,d3,gro,cB ens_sb=g,c,k0,kT,d3E,gro,cB ensx_sb=g,c,k0,kT,d3,d3E,gro,cB \
+              ens1_sb=g,c,k0,kT,d3E1,gro,cB \
+        --refs score_mix1_gnpS_raw.npz $REFS \
+        --pairs gnpS_ens_sb:gnpS_mix_sb gnpS_ensx_sb:gnpS_mix_sb gnpS_ens1_sb:gnpS_mix_sb \
+                gnpS_mixr_sb:gnpS_mix_sb d3Eh:d3g d3E:d3g \
+        --batch 4 --ic-stride 3 --threads "$THREADS"
+fi
 if has gnp2; then  # the same chain with two cores in the physical track, in its own folder
     if [ "${DRYRUN:-0}" != 1 ]; then
         mkdir -p "$O2"
@@ -148,6 +191,22 @@ if has gnp2; then  # the same chain with two cores in the physical track, in its
             --batch 4 --ic-stride 3 --threads "$THREADS"
     )
 fi
+if has d3B; then  # the island on the manifold core: B's own gain table, a second stage of B trained behind it
+    TABB="$B/kal_tab_d3_core_mfmz8_gnn_ro_5_${GNN_VAL_YEAR}.npz"
+    GNN_CORE=core_mfmz8 step tableB "$TABB" $D table --meas gnn_ro --threads "$THREADS"
+    step s2B "$B/core_s2B.pt" core core_s1keepB "$S2_ITERS" --core-trunk mfno --core-sfno-layers 3 \
+        --init core_mfmz8 --joint core_mfmz8 --joint-tag core_s2B --joint-freeze --joint-kalman meas --kal-fixed \
+        --kal-table "$TABB" --kal-meas "$B/meas5_gnn_ro" --curriculum 2 4 5 5 --core-lr 3e-4 --resume
+    GNN_CORE=core_mfmz8 step foreB "$O/d3B_${GNN_TEST_YEAR}.npy" $D fore --meas gnn_ro --stage2 core_s2B \
+        --name d3B --threads "$THREADS"
+    step mix3 "$O/score_mix3_gnpS.json" $KM --name score_mix3_gnpS --extra d3=d3g d3B=d3B cB=cB \
+        --arm mix3_sb=g,c,k0,kT,d3,d3B,cB mix3_nod3B=g,c,k0,kT,d3,cB mix3_nod3=g,c,k0,kT,d3B,cB \
+              mix3_noB=g,c,k0,kT,d3,d3B mix3_d=g,c,d3,d3B \
+        --refs score_mix1_gnpS_raw.npz $REFS \
+        --pairs gnpS_mix3_sb:gnpS_mix_sb gnpS_mix3_sb:gnpS_mix3_nod3B gnpS_mix3_sb:gnpS_mix3_nod3 \
+                gnpS_mix3_sb:gnpS_mix3_noB d3B:d3g gnpS_mix3_sb:gnp_kmsf_sb \
+        --batch 4 --ic-stride 3 --threads "$THREADS"
+fi
 if has coreA; then
     step coreA   "$B/core_sfmz8.pt" core core_sfmz8 "$CORE_ITERS" --curriculum 1 2 3 4 6 8 --core-trunk sfno --resume
     xfer core_sfmz8
@@ -161,4 +220,4 @@ has mix2 && step mix2 "$O/score_mix2_gnpS.json" $PY "$HERE/gnn_kmsf.py" --tag gn
     --pairs gnpS_mix2_sb:gnpS_mix_sb gnpS_mix2_sb:gnpS_mix2_noA gnpS_mix2_sb:gnpS_mix2_noB gnpS_mix2_sb:gnpS_mix2_noAB \
             gnpS_mix_B:gnpS_mix_A cB:cA cA:${GNN_CORE}_alone cB:${GNN_CORE}_alone \
     --batch 4 --ic-stride 3 --threads "$THREADS"
-echo "[mix] done: $O/score_mix1_gnpS.json $O2/score_mix_gnp2.json $O/score_mix2_gnpS.json"
+echo "[mix] done: $O/score_mix1_gnpS.json $O/score_lag_gnpS.json $O/score_ens_gnpS.json $O2/score_mix_gnp2.json $O/score_mix3_gnpS.json $O/score_mix2_gnpS.json"
