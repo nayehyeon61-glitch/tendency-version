@@ -280,6 +280,10 @@ def cmd_fore(a):
             ics = ics[ics >= 1]
         ics = ics[:a.limit] if a.limit else ics
         out = np.zeros((len(ics), L) + tuple(z[0].shape), np.float16)
+        mem = None
+        if a.save_members:  # every member (n, M, L, 67, H, W) for case weights (gnn_pf.py)
+            mem = np.lib.format.open_memmap(os.path.join(OUT, f"{a.name}_{y}_mem.npy"), "w+", np.float16,
+                                            (len(ics), M, L) + tuple(z[0].shape))
         acc = {k: torch.zeros(L, dtype=torch.float64) for k in ("mt", "mm", "tt", "m1t", "m1m1", "mem", "pair", "err", "spr")}
         bs = max(1, a.batch // M)
         with torch.no_grad():
@@ -311,6 +315,8 @@ def cmd_fore(a):
                     h.remove()
                 f = f.view(b, M, L, *f.shape[2:]).cpu()
                 out[i:i + b] = f.mean(1).numpy().astype(np.float16)
+                if mem is not None:
+                    mem[i:i + b] = f.numpy().astype(np.float16)
                 # z500 anomalies (z-units): the members (b, M, L, H, W), their mean, the truth
                 dd = np.minimum(j0[:, None] + 1 + np.arange(L)[None], nc_)
                 cl = zclim[dd]
@@ -336,6 +342,9 @@ def cmd_fore(a):
         np.save(p + ".tmp.npy", out)
         os.replace(p + ".tmp.npy", p)
         np.save(os.path.join(OUT, f"{a.name}_{y}_ics.npy"), ics)
+        if mem is not None:
+            mem.flush()
+            del mem
         n, sd = len(ics), float(S.std[c])
         rows = dict(acc_mean=acc["mt"] / (acc["mm"] * acc["tt"]).sqrt(),
                     acc_member=acc["m1t"] / (acc["m1m1"] * acc["tt"]).sqrt(),
@@ -385,6 +394,7 @@ def main():
     p.add_argument("--ic-stride", type=int, default=3)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--save-members", action="store_true", help="also store every member: OUT/<name>_<year>_mem.npy")
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
     {"fit": cmd_fit, "fore": cmd_fore}[a.cmd](a)
