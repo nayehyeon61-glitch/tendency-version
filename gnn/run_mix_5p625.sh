@@ -28,9 +28,16 @@
 #                 blended with the same ingredients
 #  13. d3B        the D3 island built on the manifold core (B -> island -> a second stage of B trained behind it),
 #                 blended next to the CNN core's island
-#  14. coreA      the functional core core_sfmz8 (pgcfm.sfno_core: L u + SFNO(u)), 2000 it, the control of 2.; alone,
+#  14. pers       persistence ingredients (gnn_d3.py pers: the IC's anomaly, the mean anomaly of the last 5 / 15 / 30
+#                 days, kept for 10 days), in the blend
+#  15. s2L        the second stage trained against the large scales only (run_kai_tendency.py --joint-lk 3 0.1: the
+#                 zonal wavenumbers 0-3 of its error + 0.1 x the full MSE; the day-10 diagnosis: the unpredictable
+#                 small scales act as label noise), its chain and the blend
+#  16. coreA      the functional core core_sfmz8 (pgcfm.sfno_core: L u + SFNO(u)), 2000 it, the control of 2.; alone,
 #                 on the fine grid, its rollouts
-#  15. mix2       the blend with both functional cores (the share of A against B)
+#  17. mix2       the blend with both functional cores (the share of A against B)
+#  (diagnostics, not steps: ../../diag10.py-like gnn_scale.py --names d3g gL0 gro, the skill by wavenumber group;
+#   gnn_fma.py, the large-scale adapter, see README_mix.md result 8)
 #
 #   FPK_REPO=../flow_p_kenel_model PGCFM_REPO=../physical_guide_flowmatching GNN_BASE=<runs>/kfc5 bash run_mix_5p625.sh
 # Every step is skipped when its result exists; DRYRUN=1 prints the commands. One job at a time: a core's training
@@ -53,7 +60,7 @@ GNN_MORE=${GNN_MORE:-6000}; GNN_MORE2=${GNN_MORE2:-8000}; RO_ITERS=${RO_ITERS:-1
 CORE_ITERS=${CORE_ITERS:-2000}; S2_ITERS=${S2_ITERS:-1200}
 OLD=${OLD:-$GNN_BASE/gnn}   # the folder of run_kmsf_5p625.sh's GNN chain (the reference rows)
 O2=${GNN_OUT2:-$GNN_BASE/gs2}; CORE2=${CORE2:-core_mfmz8}
-STEPS=${STEPS:-"gnn coreB coreBchk gnn16 gnn_ro gnpS scores d3 mix1 lag ens gnp2 d3B coreA mix2"}
+STEPS=${STEPS:-"gnn coreB coreBchk gnn16 gnn_ro gnpS scores d3 mix1 lag ens gnp2 pers s2L d3B coreA mix2"}
 O=$GNN_OUT; B=$GNN_BASE
 [ "${DRYRUN:-0}" = 1 ] || mkdir -p "$O"
 has() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -190,6 +197,27 @@ if has gnp2; then  # the same chain with two cores in the physical track, in its
                     "${GNN_CORE}+${CORE2}_alone:${GNN_CORE}_alone" \
             --batch 4 --ic-stride 3 --threads "$THREADS"
     )
+fi
+if has pers; then
+    step pers "$O/p30_${GNN_TEST_YEAR}.npy" $D pers --win 1 5 15 30 --name p
+    step mixpers "$O/score_pers_gnpS.json" $KM --name score_pers_gnpS --extra d3=d3g gro=gro cB=cB p1=p1 p5=p5 p15=p15 p30=p30 \
+        --arm per_sb=g,c,k0,kT,d3,gro,cB,p1,p5,p15,p30 per1_sb=g,c,k0,kT,d3,gro,cB,p1 per5_sb=g,c,k0,kT,d3,gro,cB,p5 \
+              per30_sb=g,c,k0,kT,d3,gro,cB,p30 per530_sb=g,c,k0,kT,d3,gro,cB,p5,p30 \
+        --refs score_mix1_gnpS_raw.npz $REFS \
+        --pairs gnpS_per_sb:gnpS_mix_sb gnpS_per1_sb:gnpS_mix_sb gnpS_per5_sb:gnpS_mix_sb gnpS_per30_sb:gnpS_mix_sb \
+                gnpS_per530_sb:gnpS_mix_sb \
+        --batch 4 --ic-stride 3 --threads "$THREADS"
+fi
+if has s2L; then  # the second stage against the large scales only
+    step s2L "$B/core_s2L.pt" core core_s1keepL "$S2_ITERS" --init "$GNN_CORE" --joint "$GNN_CORE" \
+        --joint-tag core_s2L --joint-freeze --joint-kalman meas --kal-fixed \
+        --kal-table "${TAB:-$B/kal_tab_d3_${GNN_CORE}_gnn_ro_5_${GNN_VAL_YEAR}.npz}" \
+        --kal-meas "$B/meas5_gnn_ro" --curriculum 2 4 5 5 --core-lr 3e-4 --joint-lk 3 0.1 --resume
+    step foreL "$O/d3L_${GNN_TEST_YEAR}.npy" $D fore --meas gnn_ro --stage2 core_s2L --name d3L --threads "$THREADS"
+    step mixL "$O/score_mixL_gnpS.json" $KM --name score_mixL_gnpS --extra d3=d3g gro=gro cB=cB d3L=d3L \
+        --arm mixL_sb=g,c,k0,kT,d3,gro,cB,d3L mixLr_sb=g,c,k0,kT,d3L,gro,cB \
+        --refs score_mix1_gnpS_raw.npz $REFS --pairs gnpS_mixL_sb:gnpS_mix_sb gnpS_mixLr_sb:gnpS_mix_sb d3L:d3g \
+        --batch 4 --ic-stride 3 --threads "$THREADS"
 fi
 if has d3B; then  # the island on the manifold core: B's own gain table, a second stage of B trained behind it
     TABB="$B/kal_tab_d3_core_mfmz8_gnn_ro_5_${GNN_VAL_YEAR}.npz"
