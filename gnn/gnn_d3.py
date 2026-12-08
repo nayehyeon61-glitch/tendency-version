@@ -55,13 +55,23 @@ def hand_memory(src, dst):
     dst.started, dst.seq = True, None
 
 
-def gnn_model(S, tag):
+def gnn_model(S, tag, core_ok=False):
     ck = torch.load(os.path.join(OUT, f"{tag}.pt"), map_location="cpu", weights_only=False)
+    if ck["arm"] not in gt.ARMS:
+        import gnn_hot  # noqa: F401  (the arms with a core: gnif, gnp, gnph; they build through gt.make_model)
     m = gt.make_model(S, ck["arm"])
     m.load_state_dict(ck["state"], strict=True)
     m.eval()
-    assert not m.uses_core, f"{tag}: the measurement is a GNN without a core"
+    assert core_ok or not m.uses_core, f"{tag}: the measurement is a GNN without a core"
     return m
+
+
+def lagged(ics, lag, y):
+    """The lagged ensemble (owner 2026-12-08 08:46 KST): the forecast for the same valid days from the IC `lag`
+    days earlier, i.e. leads lag + 1 .. lag + L of a rollout of L + lag days. -> the earlier ICs (not before the
+    year's first scored day: there the lag is shorter) and each row's own lag."""
+    src = np.maximum(ics - lag, 1 if y == C.VAL_YEAR else 0)
+    return src, ics - src
 
 
 def meas_path(tag, D, y):
@@ -93,10 +103,10 @@ def cmd_meas(a):
         print(json.dumps(dict(year=y, ics=len(idx), sec=round(time.time() - t0), out=p)), flush=True)
 
 
-def stage1(core, z, j, D):
-    """The core alone, days 1..D from the ICs j: (n, D, 67, H, W) and the core left at day D."""
+def stage1(core, z, j, D, n=L):
+    """The core alone, days 1..D from the ICs j: (n, D, 67, H, W) and the core left at day D; tisr of n days."""
     doy = days(j)
-    tis = torch.stack([z[int(k) + 1:int(k) + 1 + L][:, TISR] for k in j])
+    tis = torch.stack([z[int(k) + 1:int(k) + 1 + n][:, TISR] for k in j])
     x = z[j]
     core.start(hist_of(z, j, core.mem) if core.mem else None, doy, x)
     out = []
@@ -162,20 +172,22 @@ def cmd_fore(a):
             ics = ics[ics >= 1]
         meas = np.load(meas_path(a.meas, a.days, y), mmap_mode="r")
         out = np.zeros((len(ics), L) + tuple(z[0].shape), np.float16)
+        src, lag = lagged(ics, a.lag, y)
         with torch.no_grad():
             for i in range(0, len(ics), a.batch):
-                j = ics[i:i + a.batch]
-                f, tis = stage1(core, z, j, a.days)
+                j = src[i:i + a.batch]
+                f, tis = stage1(core, z, j, a.days, L + a.lag)
                 xf = f[:, -1]
                 yv = torch.from_numpy(np.asarray(meas[j], np.float32)).to(gt.DEV)
                 xa = xf + K * (yv - xf)
                 hand_memory(core.core, s2.core)
                 x, rest, doy = xa, [], days(j)
-                for k in range(a.days, L):
+                for k in range(a.days, L + a.lag):
                     x = s2(x, doy + k, tis[:, k])
                     rest.append(x)
-                fc = torch.cat([f[:, :-1], xa[:, None], torch.stack(rest, 1)], 1)
-                out[i:i + len(j)] = fc.cpu().numpy().astype(np.float16)
+                fc = torch.cat([f[:, :-1], xa[:, None], torch.stack(rest, 1)], 1).cpu().numpy().astype(np.float16)
+                for r, q in enumerate(lag[i:i + a.batch]):
+                    out[i + r] = fc[r, q:q + L]
         p = os.path.join(OUT, f"{a.name}_{y}.npy")
         np.save(p + ".tmp.npy", out)
         os.replace(p + ".tmp.npy", p)
@@ -191,27 +203,137 @@ def cmd_roll(a):
     if a.core:
         core = CoreBase(R.build_core(S.ra, S.mean, S.std, S.inc, S.lat, tag=a.core), stateful=True)
     else:
-        m = gnn_model(S, a.tag)
+        m = gnn_model(S, a.tag, core_ok=True)
+    n = L + a.lag
     for y in a.years:
         z, t0 = S.z[y], time.time()
         ics = np.arange(0, len(z) - L, a.ic_stride)
         if y == C.VAL_YEAR:
             ics = ics[ics >= 1]
         out = np.zeros((len(ics), L) + tuple(z[0].shape), np.float16)
+        src, lag = lagged(ics, a.lag, y)
         with torch.no_grad():
             for i in range(0, len(ics), a.batch):
-                j = ics[i:i + a.batch]
+                j = src[i:i + a.batch]
                 if a.core:
-                    f, _ = stage1(core, z, j, L)
+                    f, _ = stage1(core, z, j, n, n)
                 else:
-                    tis = torch.stack([z[int(k) + 1:int(k) + 1 + L][:, TISR] for k in j])
-                    f = m.rollout(z[j], days(j), L, tis, z[np.maximum(j - 1, 0)])
-                out[i:i + len(j)] = f.cpu().numpy().astype(np.float16)
+                    tis = torch.stack([z[int(k) + 1:int(k) + 1 + n][:, TISR] for k in j])
+                    f = m.rollout(z[j], days(j), n, tis, z[np.maximum(j - 1, 0)],
+                                  hist_of(z, j, m.mem) if m.mem else None)
+                f = f.cpu().numpy().astype(np.float16)
+                for r, q in enumerate(lag[i:i + a.batch]):
+                    out[i + r] = f[r, q:q + L]
         p = os.path.join(OUT, f"{a.name}_{y}.npy")
         np.save(p + ".tmp.npy", out)
         os.replace(p + ".tmp.npy", p)
         np.save(os.path.join(OUT, f"{a.name}_{y}_ics.npy"), ics)
         print(json.dumps(dict(year=y, ics=len(ics), sec=round(time.time() - t0), out=p)), flush=True)
+
+
+def cmd_ens(a):
+    """Members at the island (owner 2026-12-08 08:48 KST: a generative model, e.g. flow matching, to supply what the
+    forecast lacks). The cheap bound of a sampler of the analysis error placed at the island: the members are
+    x_a +- alpha e, e = analysis errors of other days of --err-year in the same season (true error fields: the
+    right size and structure, not the right flow dependence), in antithetic pairs so that the members' mean at the
+    island is x_a itself; the second stage carries every member to day 10 and the days after the island are the
+    members' mean. What the mean gains over the single chain (`fore`) is what the second stage's nonlinearity
+    lets a sampler gain; alpha 0 must give `fore` exactly (the check of the memory hand-over per member)."""
+    torch.set_num_threads(a.threads)
+    EY = a.err_year
+    S = gt.setup(sorted(set(a.years + [EY])))
+    core, _ = gt.core_of(S, single=True)
+    s2 = CoreBase(R.build_core(S.ra, S.mean, S.std, S.inc, S.lat, tag=a.stage2), stateful=True)
+    tab = np.load(os.path.join(C.BASE, f"kal_tab_d3_{gt.CORE}_{a.meas}_{a.days}_{C.VAL_YEAR}.npz"))
+    nch = len(gt.contract.CHANNEL_NAMES)
+    K = torch.zeros(1, nch, len(S.lat), 1)
+    keep = torch.tensor([c != TISR for c in DYN], dtype=torch.float32)
+    K[0, torch.tensor(DYN), :, 0] = torch.as_tensor(tab["K"], dtype=torch.float32) * keep[:, None]
+    K = K.to(gt.DEV)
+    msk = torch.zeros(1, nch, 1, 1)
+    msk[0, torch.tensor(DYN), 0, 0] = keep
+    msk = msk.to(gt.DEV)
+
+    def analysis(z, meas, j):
+        f, tis = stage1(core, z, j, a.days)
+        xf = f[:, -1]
+        yv = torch.from_numpy(np.asarray(meas[j], np.float32)).to(gt.DEV)
+        return f, tis, xf + K * (yv - xf)
+
+    # the archive: the analysis error at day D of every --err-step-th day of the archive year
+    ze, me = S.z[EY], np.load(meas_path(a.meas, a.days, EY), mmap_mode="r")
+    eidx, E = np.arange(1, len(ze) - L, a.err_step), []
+    with torch.no_grad():
+        for i in range(0, len(eidx), a.batch):
+            j = eidx[i:i + a.batch]
+            _, _, xa = analysis(ze, me, j)
+            E.append(((ze[j + a.days] - xa) * msk).cpu())
+    E = torch.cat(E)
+    edoy = np.asarray(days(eidx).cpu() if torch.is_tensor(days(eidx)) else days(eidx)).astype(int)
+    rng = np.random.default_rng(a.seed)
+    iz = list(gt.contract.CHANNEL_NAMES).index("z500")
+    w = torch.as_tensor(np.cos(np.deg2rad(S.lat)), dtype=torch.float32)
+    w = (w / w.mean()).view(-1, 1).to(gt.DEV)
+    for y in a.years:
+        z, t0 = S.z[y], time.time()
+        ics = np.arange(0, len(z) - L, a.ic_stride)
+        if y == C.VAL_YEAR:
+            ics = ics[ics >= 1]
+        meas = np.load(meas_path(a.meas, a.days, y), mmap_mode="r")
+        out = np.zeros((len(ics), L) + tuple(z[0].shape), np.float16)
+        sp2 = torch.zeros(L - a.days, dtype=torch.float64)  # the members' z500 variance about their mean (z-units)
+        with torch.no_grad():
+            for i in range(0, len(ics), a.batch):
+                j = ics[i:i + a.batch]
+                f, tis, xa = analysis(z, meas, j)
+                doy = days(j)
+                dj = np.asarray(doy.cpu() if torch.is_tensor(doy) else doy).astype(int)
+                acc, acc2 = 0.0, 0.0
+                for _ in range(a.pairs):
+                    r = []
+                    for q, d in zip(j, dj):  # another day of the archive in the same season
+                        dd = np.abs(edoy - d)
+                        ok = np.minimum(dd, 366 - dd) <= a.window
+                        if y == EY:
+                            ok &= np.abs(eidx - int(q)) > 2 * L
+                        r.append(rng.choice(np.flatnonzero(ok)))
+                    e = a.alpha * E[np.asarray(r)].to(gt.DEV)
+                    for sgn in (1.0, -1.0):
+                        hand_memory(core.core, s2.core)
+                        x, rest = xa + sgn * e, []
+                        for k in range(a.days, L):
+                            x = s2(x, doy + k, tis[:, k])
+                            rest.append(x)
+                        rest = torch.stack(rest, 1)
+                        acc, acc2 = acc + rest, acc2 + rest[:, :, iz] ** 2
+                n = 2 * a.pairs
+                mean = acc / n
+                sp2 += ((acc2 / n - mean[:, :, iz] ** 2).clamp_min(0) * w).mean((-2, -1)).sum(0).double().cpu()
+                fc = torch.cat([f[:, :-1], xa[:, None], mean], 1)
+                out[i:i + len(j)] = fc.cpu().numpy().astype(np.float16)
+        p = os.path.join(OUT, f"{a.name}_{y}.npy")
+        np.save(p + ".tmp.npy", out)
+        os.replace(p + ".tmp.npy", p)
+        np.save(os.path.join(OUT, f"{a.name}_{y}_ics.npy"), ics)
+        print(json.dumps(dict(year=y, ics=len(ics), members=2 * a.pairs, alpha=a.alpha, archive=len(eidx),
+                              z500_spread_z=[round(float(v), 4) for v in (sp2 / len(ics)).sqrt()],
+                              sec=round(time.time() - t0), out=p)), flush=True)
+
+
+def cmd_avg(a):
+    """The mean of stored forecasts (--names, the same ICs) as one blend ingredient --name (a lagged average)."""
+    for y in a.years:
+        fs = [np.load(os.path.join(OUT, f"{nm}_{y}.npy"), mmap_mode="r") for nm in a.names]
+        ics = [np.load(os.path.join(OUT, f"{nm}_{y}_ics.npy")) for nm in a.names]
+        assert all(np.array_equal(ics[0], q) for q in ics), "avg: the forecasts have different ICs"
+        out = np.zeros(fs[0].shape, np.float16)
+        for i in range(0, len(out), 16):
+            out[i:i + 16] = np.mean([np.asarray(f[i:i + 16], np.float32) for f in fs], 0).astype(np.float16)
+        p = os.path.join(OUT, f"{a.name}_{y}.npy")
+        np.save(p + ".tmp.npy", out)
+        os.replace(p + ".tmp.npy", p)
+        np.save(os.path.join(OUT, f"{a.name}_{y}_ics.npy"), ics[0])
+        print(json.dumps(dict(year=y, mean_of=a.names, out=p)), flush=True)
 
 
 def cmd_xfer(a):
@@ -347,7 +469,15 @@ def cmd_geom(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "xfer", "geom"])
+    p.add_argument("cmd", choices=["meas", "table", "fore", "roll", "ens", "avg", "xfer", "geom"])
+    p.add_argument("--pairs", type=int, default=8, help="ens: antithetic pairs of members")
+    p.add_argument("--alpha", type=float, default=1.0, help="ens: size of the perturbation in analysis errors")
+    p.add_argument("--err-year", type=int, default=C.VAL_YEAR, help="ens: the year of the error archive")
+    p.add_argument("--err-step", type=int, default=1, help="ens: every n-th day of the archive year")
+    p.add_argument("--window", type=int, default=45, help="ens: errors from within this many calendar days")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--lag", type=int, default=0, help="fore, roll: the forecast from the IC this many days earlier")
+    p.add_argument("--names", nargs="+", default=[], help="avg: the stored forecasts to average")
     p.add_argument("--rows", type=int, default=32, help="xfer: latitudes of the grid the core was trained on")
     p.add_argument("--core", default=None, help="roll: a tendency core's tag (alone) instead of a GNN")
     p.add_argument("--tag", default="gnn_ro", help="meas: the GNN (no core) whose forecast is the measurement")
@@ -361,7 +491,7 @@ def main():
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
-    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "xfer": cmd_xfer, "geom": cmd_geom}[a.cmd](a)
+    {"meas": cmd_meas, "table": cmd_table, "fore": cmd_fore, "roll": cmd_roll, "ens": cmd_ens, "avg": cmd_avg, "xfer": cmd_xfer, "geom": cmd_geom}[a.cmd](a)
 
 
 if __name__ == "__main__":
