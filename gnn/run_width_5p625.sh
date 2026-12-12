@@ -18,6 +18,8 @@ export GNN_TRAIN_YEARS=${GNN_TRAIN_YEARS:-"2012 2013 2014 2015"} GNN_VAL_YEAR=20
 export GNN_CORE=${GNN_CORE:-core_gngmz8} GNN_DEVICE=cpu GNN_CKPT=0 EMF_LAM=${EMF_LAM:-0.01}
 PY=${PY:-python}; TH=${THREADS:-4}; BATCH=8; O=$GNN_OUT
 NC_DIR=${NC_DIR:-}; KG=${KG:-}
+# core B (manifold core) is built by the physical_guide_flowmatching checkout that has make_core(sfno_width=...)
+PGCFM_B=${PGCFM_B:-$PGCFM_REPO}
 mkdir -p "$O"
 [ ! -L "$O/gnn.pt" ] && [ ! -L "$O/gnpS.pt" ] || { echo "GNN_OUT holds links to other runs: refusing to write"; exit 1; }
 step() {
@@ -52,8 +54,8 @@ for y in (2016, 2017):
 PY
 fi
 step meas  "$GNN_BASE/meas5_gnn_ro_2017.npy" $D meas --tag gnn_ro --threads $TH
-GNN_CORE=core_mfmz8 step tableB "$GNN_BASE/kal_tab_d3_core_mfmz8_gnn_ro_5_2016.npz" $D table --meas gnn_ro --threads $TH
-GNN_CORE=core_mfmz8 step foreB "$O/d3B_2017.npy" $D fore --meas gnn_ro --stage2 core_s2B --name d3B --threads $TH
+GNN_CORE=core_mfmz8 PGCFM_REPO=$PGCFM_B step tableB "$GNN_BASE/kal_tab_d3_core_mfmz8_gnn_ro_5_2016.npz" $D table --meas gnn_ro --threads $TH
+GNN_CORE=core_mfmz8 PGCFM_REPO=$PGCFM_B step foreB "$O/d3B_2017.npy" $D fore --meas gnn_ro --stage2 core_s2B --name d3B --threads $TH
 step measm  "$GNN_BASE/meas5_m7_16_2017.npy" $PY "$HERE/gnn_fmk.py" meas --src m7_16 --threads $TH
 step tablem "$O/tablem.done" bash -c "$PY $HERE/gnn_fmk.py table --meas m7_16 --threads $TH && touch $O/tablem.done"
 step forem  "$O/d3m_2017.npy" $PY "$HERE/gnn_fmk.py" fore --meas m7_16 --name d3m --threads $TH
