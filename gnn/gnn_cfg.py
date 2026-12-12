@@ -38,6 +38,9 @@ def _years(s):
 
 ARCHS = {"1p5": dict(dim=192, heads=6, levels=4, k=(8, 8, 8, 24), down=(2, 2, 1, 1), up=(1, 1, 1)),
          "5p625": dict(dim=96, heads=4, levels=3, k=(8, 8, 8), down=(2, 2, 1), up=(1, 1)),
+         # width ladder at 5.625 deg (2026-12-12): the 5p625 net with more hidden channels, nothing else changed
+         "5p625w128": dict(dim=128, heads=4, levels=3, k=(8, 8, 8), down=(2, 2, 1), up=(1, 1)),
+         "5p625w192": dict(dim=192, heads=6, levels=3, k=(8, 8, 8), down=(2, 2, 1), up=(1, 1)),
          "smoke": dict(dim=24, heads=2, levels=4, k=(8, 8, 8, 8), down=(1, 1, 1, 1), up=(1, 1, 1))}
 
 ARCH_NAME = os.environ.get("GNN_ARCH", "1p5")
