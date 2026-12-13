@@ -225,9 +225,9 @@ print(*sorted(set(C._years(sys.argv[2]) + C._years(sys.argv[3]) + [C.VAL_YEAR, C
         PLIM=$([ "$NC_PI_LIMIT" -gt 0 ] && echo "--limit $NC_PI_LIMIT" || echo "")
         step pifit "$KG/ncore/spec_v6.txt" $N pifit $NA --out "$KG/ncore" --fit-years $NC_FIT_YEARS \
             --stride "$NC_PI_STRIDE" $PLIM
-        step nc2 "$KG/nc2_$GNN_TEST_YEAR.npy" $N fore $NA --spec core --name nc2 --ics-from "$KGP/w$WM/m7_16" $LIM
+        step nc2 "$KG/nc2_$GNN_TEST_YEAR.npy" $N fore $NA --spec core --name nc2 $LIM
         step nc6 "$KG/nc6_$GNN_TEST_YEAR.npy" $N fore $NA --spec "@$KG/ncore/spec_v6.txt" --ensemble --name nc6 \
-            --ics-from "$KGP/w$WM/m7_16" $LIM
+            $LIM
     fi
 fi
 

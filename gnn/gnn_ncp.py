@@ -12,7 +12,7 @@ GNN_OUT/<name>_<year>.npy (n_ics, 10, 67, H, W) float16 + _ics.
 
     python gnn_ncp.py pifit --ncore ~/N-core --data ~/N-core/data/era5_5p625_daily --out runs/x/ncore \\
         --fit-years 2008 2009 2010 2011 --clim-years 1980-2011            # pi_field_v6.pt, fit.json, spec_v6.txt
-    python gnn_ncp.py fore --ncore ~/N-core --data ... --spec core --name nc2 --ics-from <world prefix>
+    python gnn_ncp.py fore --ncore ~/N-core --data ... --spec core --name nc2
     python gnn_ncp.py fore --ncore ~/N-core --data ... --spec @runs/x/ncore/spec_v6.txt --ensemble --name nc6 ...
 
 The 5.625 deg runs of 2026-12-10/11 are this file with the KAI grid = N-core's grid (the interpolation is then the
@@ -121,6 +121,14 @@ def cmd_pifit(a):
     print(json.dumps(dict(tables=tables, noise=noise, spec=os.path.join(a.out, "spec_v6.txt"))), flush=True)
 
 
+def ic_schedule(y, stride):
+    """The member forecasts' initial days (gnn_fmo.py fore): every stride-th day with 10 days of truth after it, and
+    not day 0 of the validation year. Computed here so N-core need not wait for the members."""
+    n = np.load(os.path.join(C.DATA, "kaiday", f"{y}.npy"), mmap_mode="r").shape[0]
+    ics = np.arange(0, n - 10, stride)
+    return ics[ics >= 1] if y == C.VAL_YEAR else ics
+
+
 def cmd_fore(a):
     import torch
     torch.set_num_threads(a.threads)
@@ -137,7 +145,7 @@ def cmd_fore(a):
     Alat, Alon = interp_matrix(fc.lat, klat), interp_matrix(fc.lon, klon, period=360.0)
     os.makedirs(C.OUT, exist_ok=True)
     for y in a.years:
-        ics = np.load(f"{a.ics_from}_{y}_ics.npy")
+        ics = np.load(f"{a.ics_from}_{y}_ics.npy") if a.ics_from else ic_schedule(y, a.ic_stride)
         if a.limit:
             ics = ics[:a.limit]
         path = os.path.join(C.OUT, f"{a.name}_{y}.npy")
@@ -164,7 +172,8 @@ def cmd_fore(a):
             if a.ensemble:
                 fc.pi_warm_start(x0, tt, ensemble=True)
             w = np.asarray(fc.run(x0, tt, days=10, ensemble=a.ensemble)["core"], np.float64)  # [n, 10, 5 Lv + 1, h, w]
-            w = np.einsum("ih,ndchw,jw->ndcij", Alat, w, Alon)  # to the KAI grid
+            w = np.einsum("ih,ndchw->ndciw", Alat, w)  # to the KAI grid: latitudes, then longitudes
+            w = np.einsum("ndciw,jw->ndcij", w, Alon)
             doy = np.minimum(ics[r][:, None] + np.arange(1, 11)[None], len(clim) - 1)
             k = clim[doy].astype(np.float64)  # (n, 10, 67, H, W) physical: the channels N-core has not got
             for v in ("z", "q", "t", "u", "v"):
@@ -203,7 +212,9 @@ def main():
     q = sub.choices["fore"]
     q.add_argument("--spec", default="core", help="'core' (E2), a world spec 'core:{json}', or @file (pifit's)")
     q.add_argument("--name", default="nc2")
-    q.add_argument("--ics-from", required=True, help="a world's file prefix: its <prefix>_<year>_ics.npy")
+    q.add_argument("--ics-from", default="", help="a world's file prefix: its <prefix>_<year>_ics.npy "
+                   "(default: the members' schedule, --ic-stride)")
+    q.add_argument("--ic-stride", type=int, default=3, help="as gnn_fmo.py fore --ic-stride")
     q.add_argument("--years", type=int, nargs="+", default=[C.VAL_YEAR, C.TEST_YEAR])
     q.add_argument("--batch", type=int, default=6)
     q.add_argument("--ensemble", action="store_true")

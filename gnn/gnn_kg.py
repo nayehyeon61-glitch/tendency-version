@@ -172,7 +172,8 @@ class Worlds:
     def world(self, n, cs):
         """(N, L, len(cs), H, W) float32 z-scores; "clim" = the climatology of the valid days."""
         if n == "clim":
-            c = self.ctx.clim[np.minimum(self.days, len(self.ctx.clim) - 1)][:, :, cs].astype(np.float32)
+            d = np.minimum(self.days, len(self.ctx.clim) - 1)[:, :, None]  # days and channels together: (N, L, c, H, W)
+            c = self.ctx.clim[d, np.asarray(cs)[None, None, :]].astype(np.float32)
             return (c - self.ctx.mean[cs][None, None, :, None, None]) / self.ctx.std[cs][None, None, :, None, None]
         f, r = self.f[n], self.rows[n]
         x = np.stack([np.asarray(f[i, :L][:, cs], np.float32) for i in r])
@@ -310,8 +311,8 @@ def cmd_score(a):
     pairs = {}
     for p in a.pairs:
         x, _, b = p.partition(":")
-        pairs[p] = {f"d{d + 1}": [round(v, 2) for v in boot(res[x]["se"][:, d, z], res[b]["se"][:, d, z])]
-                    for d in LEADS}
+        pairs[p] = {f"d{d + 1}": [round(v * float(ctx.std[z]), 2)  # m, like the table
+                                  for v in boot(res[x]["se"][:, d, z], res[b]["se"][:, d, z])] for d in LEADS}
         pairs[p]["nrmse65_d10_gain_%"] = round(float(100 * (1 - np.sqrt(res[x]["se"][:, 9, S65].mean(0)).mean()
                                                              / np.sqrt(res[b]["se"][:, 9, S65].mean(0)).mean())), 2)
     out = dict(year=y, ics=len(W.ics), leads=[d + 1 for d in LEADS], rows=rows, pairs_z500_rmse_diff=pairs)
