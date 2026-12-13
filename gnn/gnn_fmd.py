@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gnn_cfg as C  # noqa: E402
 import gnn_tend as gt  # noqa: E402
 import gnn_d3 as D3  # noqa: E402
-from gnn_fmo import BUF  # noqa: E402
+from gnn_fmo import BUF, eligible  # noqa: E402
 from gnn_tend import OUT, R, days, hist_of  # noqa: E402
 from pgcfm.kai_tend import DYN, TISR, CoreBase  # noqa: E402
 
@@ -88,6 +88,8 @@ class Lib:
         if self.year == self.ay and self.w <= BUF:
             raise ValueError(f"--window {self.w} <= BUF {BUF}: no error day of {self.ay} is eligible")
         for d in dd:
+            if self.year == self.ay and not eligible(int(d), n, self.w):
+                raise ValueError(f"day {d} of {n}: no error day within {self.w} days and > BUF {BUF} away")
             while True:
                 k = int(np.clip(d + self.rng.integers(-self.w, self.w + 1), 1, n - 2))
                 if self.year != self.ay or abs(k - d) > BUF:

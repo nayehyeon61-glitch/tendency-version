@@ -10,7 +10,8 @@
     GNN_TRAIN_YEARS  "1980-2011" or "2012 2013 2014 2015";  GNN_VAL_YEAR, GNN_TEST_YEAR
     GNN_ARCH         1p5 (hidden 192, 6 heads, 4 levels, k 8/8/8/24: the uploaded configs/architecture/gnn/1p5_h192)
                      5p625 (hidden 96, 4 heads, 3 levels, k 8: the size of the 5.625 deg experiments)
-                     smoke (a tiny 4-level net for a run of the whole chain on a CPU)
+                     1p5w288, 1p5w384 (the 1p5 net with hidden 288 / 384, 9 / 12 heads: the + version's widths)
+                     smoke, smokew (tiny 4-level nets, hidden 24 / 32, for a run of the whole chain on a CPU)
     GNN_DEVICE       cuda | cpu
     GNN_CKPT         1 = the activations of an attention block are recomputed in the backward pass
     GNN_BANDS        latitude bands of the EM Gaussian (8, i.e. 22.5 deg each as at 5.625 deg)
@@ -41,7 +42,11 @@ ARCHS = {"1p5": dict(dim=192, heads=6, levels=4, k=(8, 8, 8, 24), down=(2, 2, 1,
          # width ladder at 5.625 deg (2026-12-12): the 5p625 net with more hidden channels, nothing else changed
          "5p625w128": dict(dim=128, heads=4, levels=3, k=(8, 8, 8), down=(2, 2, 1), up=(1, 1)),
          "5p625w192": dict(dim=192, heads=6, levels=3, k=(8, 8, 8), down=(2, 2, 1), up=(1, 1)),
-         "smoke": dict(dim=24, heads=2, levels=4, k=(8, 8, 8, 8), down=(1, 1, 1, 1), up=(1, 1, 1))}
+         # the + version (1.5 deg, 32 years, 2026-12-14): the 1p5 net wider, head dim 32 as 1p5, nothing else changed
+         "1p5w288": dict(dim=288, heads=9, levels=4, k=(8, 8, 8, 24), down=(2, 2, 1, 1), up=(1, 1, 1)),
+         "1p5w384": dict(dim=384, heads=12, levels=4, k=(8, 8, 8, 24), down=(2, 2, 1, 1), up=(1, 1, 1)),
+         "smoke": dict(dim=24, heads=2, levels=4, k=(8, 8, 8, 8), down=(1, 1, 1, 1), up=(1, 1, 1)),
+         "smokew": dict(dim=32, heads=2, levels=4, k=(8, 8, 8, 8), down=(1, 1, 1, 1), up=(1, 1, 1))}
 
 ARCH_NAME = os.environ.get("GNN_ARCH", "1p5")
 ARCH = ARCHS[ARCH_NAME]
