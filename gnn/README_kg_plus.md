@@ -61,6 +61,26 @@ bash ../tendency-version/gnn/run_kg_plus.sh 2>&1 | tee -a runs/kgC.out
 결과: `runs/kgplus_1p5_32y/kg/score_kgp.json`(표와 짝 부트스트랩), `kg_score.log`, `kg_sets.log`
 (세계를 하나씩 뺀 결합의 z500: 각 세계의 몫), 최종 예보 `kg/kgp_2017.npy`(z-score, 67채널).
 
+### 맞춤 해 늘리기: `EXTRA_YEARS` (2012–2015)
+
+학습이 1980–2011이라 2012–2015는 어느 망도 보지 않은 해입니다. `EXTRA_YEARS="2012 2013 2014 2015"`를 주면 모든 세계
+(폭마다 멤버 평균, d3m, d3B, nc2, nc6)가 그 해들도 예보하고, Kalman graph를 2012–2016 다섯 해(예보 약 600개, 2016만일 때
+약 120개)로 맞춥니다. Transformer 블렌더(`gnn_tfb.py`, `STEPS=tfb`)도 `TFB_FIT_YEARS="2012 2013 2014 2015 2016"`로 같은 예보를
+씁니다. 4년 실험에서 결합을 막은 것이 맞출 예보 수(한 해 약 120개)였기 때문입니다.
+
+```bash
+export EXTRA_YEARS="2012 2013 2014 2015"      # kgp_env.sh에 넣어 두면 세 창 모두 같은 값
+bash ../tendency-version/gnn/run_kg_plus.sh 2>&1 | tee -a runs/kgC.out
+```
+
+- 해마다 따로 된 단계(`m7a_2012`, `forem_2012`, `nc6_2012` …)라 2016·2017 결과는 바뀌지 않고, 이미 끝난 실행 뒤에 주면
+  빠진 해만 돕니다. 해들은 학습·검증·시험 연도와 겹치면 시작 전에 멈춥니다.
+- 이미 2016만으로 맞춘 `kg/kgp.pt`가 있으면 kg 단계가 멈추고 안내합니다. `kg/kgp*`, `kg/score_kgp*`, `kg/kg_sets*`를 다른
+  폴더로 옮기고 다시 돌리면 다섯 해로 다시 맞춥니다(`KG_FIT_YEARS`로 해를 직접 정할 수도 있음).
+- 비용: 멤버와 섬의 예보가 해 2개에서 6개로 늘어 그 시간이 약 3배, N-core는 CPU로 약 8시간 더, 디스크는 약 190 GB 더
+  (해 평균을 만든 뒤 `w*/m7a_*`, `w*/m7b_*`를 지우면 약 115 GB).
+- 실행 중인 `run_kg_plus.sh`는 bash가 조금씩 읽으므로, git pull은 실행과 실행 사이에 해 주세요.
+
 ## 3. 단계와 결과 파일 (`runs/kgplus_1p5_32y/`)
 
 | 단계 | 내용 | 결과 |
@@ -71,11 +91,12 @@ bash ../tendency-version/gnn/run_kg_plus.sh 2>&1 | tee -a runs/kgC.out
 | `gnp` | 폭마다 g0, gnf0, check, gnpS 1,000 it, 2016 하루 오차, 멤버 8+8 → 평균 | `w⟨W⟩/m7_16_2017.npy` |
 | `islands` | 가장 넓은 gnn_ro의 5일 예보(34년 매일, 연도별), 이득표, 2단계 core 둘(`S2_ITERS` 1,200), d3m, d3B | `w384/d3m_2017.npy`, `d3B_…` |
 | `ncore` | N-core 5.625° 자료(빠진 연도만 받음), Π 장 맞춤(2008–2011), nc2, nc6 | `kg/nc2_2017.npy` … |
-| `kg` | Kalman graph 맞춤(2016) → 적용(2017) → 점수, 하나씩 뺀 결합 | `kg/kgp.pt`, `kg/score_kgp.json` |
+| `kg` | Kalman graph 맞춤(2016, `EXTRA_YEARS`가 있으면 그 해들과 2016) → 적용(2017) → 점수, 하나씩 뺀 결합 | `kg/kgp.pt`, `kg/score_kgp.json` |
 
 자주 바꾸는 값: `WIDTHS`("192 384"), `CORE_ITERS`(24000), `COREB_ITERS`(12000), `GNN_ITERS`(160000),
 `S2_ITERS`(1200), `BATCH`(8), `CORE_BATCH`(8), `THREADS`(8), `CORE_OPTS`, `COREB_OPTS`(폭),
-`NC_FIT_YEARS` / `NC_CLIM_YEARS`(N-core가 학습 연도에서 읽는 두 가지, 기본 2008–2011), `NCORE_REPO`를 비우면 N-core 없이.
+`NC_FIT_YEARS` / `NC_CLIM_YEARS`(N-core가 학습 연도에서 읽는 두 가지, 기본 2008–2011), `NCORE_REPO`를 비우면 N-core 없이,
+`EXTRA_YEARS`(세계가 더 예보할 해, 기본 없음), `KG_FIT_YEARS`(Kalman graph를 맞출 해, 기본 `EXTRA_YEARS` + 2016).
 
 ## 4. 시간과 자원 (추정, `STEPS=timing`으로 먼저 재 주세요)
 
@@ -117,6 +138,10 @@ GNN 384가 가장 길고, 줄이려면 `GNN_ITERS=80000`(절반)이나 `WIDTHS="
   - Kalman graph는 세계에 NaN/inf가 있으면 그 세계와 채널 이름을 대고 멈춥니다(발산한 예보를 조용히 섞지 않게).
     시험에서는 4 it 망의 멤버가 7일께 넘쳐서 `GNN_KG_NAN_TO_CLIM=1`로 그 자리를 기후값으로 바꿔 끝까지 돌렸습니다.
   - 시험 망은 CPU 메모리 15 GB에 맞게 `GNN_CKPT=1`(gradient checkpoint)로 돌렸습니다. 실제 실행 기본값도 1입니다.
+- **`EXTRA_YEARS`** (2026-12-15): 같은 1.5° 시험 자료에 2014년(24일)을 더해 `EXTRA_YEARS=2014`로 두 폭의 멤버 평균, d3m, d3B,
+  nc2, nc6의 2014 예보가 해마다 따로 돌고 IC가 서로 같음을 확인했습니다. 2016만으로 맞춘 결합이 있을 때 kg 단계가 안내하고
+  멈추는 것, 옮긴 뒤 2014 + 2016으로 다시 맞추는 것(`fit_years [2014, 2016]`)까지 돌렸습니다. 5.625°에서 `--fit-years 2016`과
+  `--fit-years 2016 2016`은 687.7 / 0.453 그대로입니다.
 - **확인하지 못한 것**: GPU 실행과 실제 크기의 속도·메모리(`STEPS=timing`), 32년 폴더의 실제 stats.npz와의 결합.
 
 ## 6. 5.625° 사슬과 달라진 점

@@ -13,6 +13,9 @@
 #     clim   climatology
 #   kgp = the Kalman graph of them all: per lead, spherical-harmonic band and channel, the ridged BLUE weights
 #         fitted on 2016 (gnn_kg.py), applied to 2017 on all 67 channels.
+#   EXTRA_YEARS="2012 2013 2014 2015": every world also forecasts these out-of-sample years (one step a year, the
+#         2016 / 2017 results untouched) and the graph is fitted on them and 2016 (KG_FIT_YEARS): ~600 forecasts
+#         instead of ~120, for the graph and for gnn_tfb.py (TFB_FIT_YEARS).
 #
 #   wider than the 5.625 deg best:  GNN hidden 192 and 384 (the 1.5 deg KAI GNN is 192: 1p5, 1p5w384)
 #                                   tendency core U-Net 96/160/224 (the 32-year core_plus_u64 is 64/128/192)
@@ -26,7 +29,7 @@
 #   islands meas (the widest gnn_ro's day 5 for every day of the training, validation and test years), the gain
 #           tables, the second stages CORE_s2 / COREB_s2 (S2_ITERS), d3m, d3B
 #   ncore   (NCORE_REPO set) N-core's data at 5.625 deg, the Pi-field fit, nc2, nc6
-#   kg      the Kalman graph: fit (2016), apply (2017), score; the leave-one-out sets on z500
+#   kg      the Kalman graph: fit (KG_FIT_YEARS, default 2016), apply (2017), score; the leave-one-out sets on z500
 #   timing  (only when named) 20 iterations of every training at full size: s/it, GPU memory, the hours they mean
 #
 #   PGCFM_REPO=... FPK_REPO=... bash gnn/run_kg_plus.sh                 # everything
@@ -59,6 +62,9 @@ NCORE_REPO=${NCORE_REPO:-}                         # empty: no N-core worlds
 NC_DATA=${NC_DATA:-${NCORE_REPO:+$NCORE_REPO/data/era5_5p625_daily}}
 NC_FIT_YEARS=${NC_FIT_YEARS:-2008-2011}; NC_CLIM_YEARS=${NC_CLIM_YEARS:-2008-2011}; NC_LIMIT=${NC_LIMIT:-0}
 NC_PI_STRIDE=${NC_PI_STRIDE:-2}; NC_PI_LIMIT=${NC_PI_LIMIT:-0}  # Pi field samples: day pairs every 2*stride days
+EXTRA_YEARS=${EXTRA_YEARS:-}  # e.g. "2012 2013 2014 2015": every world also forecasts these years (outside the training,
+# validation and test years), one step a year, and the Kalman graph is fitted on them with the validation year
+KG_FIT_YEARS=${KG_FIT_YEARS:-$(echo $EXTRA_YEARS $GNN_VAL_YEAR)}
 STEPS=${STEPS:-"core coreB gnn gnp islands ncore kg"}
 if [ "${SMOKE:-0}" = 1 ]; then
     WIDTHS=${SMOKE_WIDTHS:-"24 32"}
@@ -77,6 +83,11 @@ else
 fi
 WM=$(echo $WIDTHS | tr ' ' '\n' | sort -n | tail -1)  # the widest width: the islands' measurement
 YEARS=$($PY -c "import sys; sys.path.insert(0, sys.argv[1]); import gnn_cfg as C; print(*C.TRAIN_YEARS)" "$HERE")
+for y in $EXTRA_YEARS; do
+    case " $YEARS $GNN_VAL_YEAR $GNN_TEST_YEAR " in
+        *" $y "*) echo "[kg+] EXTRA_YEARS: $y is a training, validation or test year"; exit 1 ;;
+    esac
+done
 mkdir -p "$KGP"
 O=$KGP
 step() {  # step <name> <done file> <command...>: skipped when the done file exists, log to $O/<name>.log
@@ -88,6 +99,22 @@ step() {  # step <name> <done file> <command...>: skipped when the done file exi
     echo "[kg+] $name: end $(date '+%m-%d %H:%M')"
 }
 has() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+mean16() {  # mean16 <folder> <year...>: the member mean m7_16 of the two groups m7a, m7b
+    $PY - "$@" <<'PY'
+import os, shutil, sys
+import numpy as np
+G = sys.argv[1]
+for y in sys.argv[2:]:  # the mean of the two groups, row by row (a year at 1.5 deg is 4.6 GB a group)
+    a, b = (np.load(f"{G}/{n}_{y}.npy", mmap_mode="r") for n in ("m7a", "m7b"))
+    p = f"{G}/m7_16_{y}.npy"
+    out = np.lib.format.open_memmap(p + ".tmp.npy", "w+", np.float16, a.shape)
+    for i in range(len(a)):
+        out[i] = ((a[i].astype(np.float32) + b[i].astype(np.float32)) / 2).astype(np.float16)
+    out.flush(); del out
+    shutil.copy(f"{G}/m7a_{y}_ics.npy", f"{G}/m7_16_{y}_ics.npy")
+    os.replace(p + ".tmp.npy", p)
+PY
+}
 # the normalization: the 32-year KAI folder's (the GNN, the cores and the scores share it)
 if [ ! -e "$KGP/stats.npz" ] && [ -n "$KAI32" ] && [ "${DRYRUN:-0}" != 1 ]; then
     cp "$(abs "$KAI32")/stats.npz" "$KGP/stats.npz"
@@ -162,30 +189,22 @@ if has gnp; then
                                                --log-every "$LOGR" --threads "$TH"
         step resid "$O/fms_res_gnpS_$GNN_VAL_YEAR.npy" $PY "$HERE/gnn_fms.py" resid --tag gnpS --threads "$TH"
         F="$PY $HERE/gnn_fmo.py fore --tag gnpS --sampler libv --members $MEMBERS --anti --alpha 0.7"
-        F="$F --years $GNN_VAL_YEAR $GNN_TEST_YEAR --batch $((2 * MEMBERS)) --threads $TH"
-        step m7a "$O/m7a_$GNN_TEST_YEAR.npy" $F --seed 0 --name m7a
-        step m7b "$O/m7b_$GNN_TEST_YEAR.npy" $F --seed 1 --name m7b
-        step m7_16 "$O/m7_16_$GNN_TEST_YEAR.npy" $PY - "$O" "$GNN_VAL_YEAR" "$GNN_TEST_YEAR" <<'PY'
-import os, shutil, sys
-import numpy as np
-G = sys.argv[1]
-for y in sys.argv[2:]:  # the mean of the two groups, row by row (a year at 1.5 deg is 4.6 GB a group)
-    a, b = (np.load(f"{G}/{n}_{y}.npy", mmap_mode="r") for n in ("m7a", "m7b"))
-    p = f"{G}/m7_16_{y}.npy"
-    out = np.lib.format.open_memmap(p + ".tmp.npy", "w+", np.float16, a.shape)
-    for i in range(len(a)):
-        out[i] = ((a[i].astype(np.float32) + b[i].astype(np.float32)) / 2).astype(np.float16)
-    out.flush(); del out
-    shutil.copy(f"{G}/m7a_{y}_ics.npy", f"{G}/m7_16_{y}_ics.npy")
-    os.replace(p + ".tmp.npy", p)
-PY
+        F="$F --batch $((2 * MEMBERS)) --threads $TH"
+        step m7a "$O/m7a_$GNN_TEST_YEAR.npy" $F --years $GNN_VAL_YEAR $GNN_TEST_YEAR --seed 0 --name m7a
+        step m7b "$O/m7b_$GNN_TEST_YEAR.npy" $F --years $GNN_VAL_YEAR $GNN_TEST_YEAR --seed 1 --name m7b
+        step m7_16 "$O/m7_16_$GNN_TEST_YEAR.npy" mean16 "$O" "$GNN_VAL_YEAR" "$GNN_TEST_YEAR"
+        for y in $EXTRA_YEARS; do  # a year at a time (the 2016 and 2017 members stay as they were)
+            step "m7a_$y" "$O/m7a_$y.npy" $F --years "$y" --seed 0 --name m7a
+            step "m7b_$y" "$O/m7b_$y.npy" $F --years "$y" --seed 1 --name m7b
+            step "m7_16_$y" "$O/m7_16_$y.npy" mean16 "$O" "$y"
+        done
     done
 fi
 
 # 4. the islands, measured with the widest GNN
 if has islands; then
     wenv "$WM"
-    for y in $YEARS $GNN_VAL_YEAR $GNN_TEST_YEAR; do  # one year at a time (a year of day-5 forecasts: 1.4 GB)
+    for y in $YEARS $GNN_VAL_YEAR $GNN_TEST_YEAR $EXTRA_YEARS; do  # a year at a time (a year of day-5 forecasts: 1.4 GB)
         step "meas_$y" "$KGP/meas5_gnn_ro_$y.npy" $D meas --tag gnn_ro --years "$y" --threads "$TH"
     done
     TAB="$KGP/kal_tab_d3_${CORE}_gnn_ro_5_$GNN_VAL_YEAR.npz"
@@ -202,6 +221,13 @@ if has islands; then
         --joint-tag "${COREB}_s2" --kal-table "$TABB" $S2 $COREB_OPTS
     GNN_CORE=$COREB step foreB "$O/d3B_$GNN_TEST_YEAR.npy" $D fore --meas gnn_ro --stage2 "${COREB}_s2" --name d3B \
         --threads "$TH"
+    for y in $EXTRA_YEARS; do  # the same islands on the extra years, a year at a time
+        step "measm_$y" "$KGP/meas5_m7_16_$y.npy" $K meas --src m7_16 --years "$y" --threads "$TH"
+        step "forem_$y" "$O/d3m_$y.npy" $K fore --meas m7_16 --stage2 "${CORE}_s2" --name d3m --years "$y" \
+            --threads "$TH"
+        GNN_CORE=$COREB step "foreB_$y" "$O/d3B_$y.npy" $D fore --meas gnn_ro --stage2 "${COREB}_s2" --name d3B \
+            --years "$y" --threads "$TH"
+    done
 fi
 
 # 5. N-core's cores (5.625 deg, their own data), as worlds on this grid
@@ -212,8 +238,8 @@ if [ -n "$NCORE_REPO" ]; then
     if has ncore; then
         O=$KG; export GNN_OUT=$KG
         NY=$($PY -c "import sys; sys.path.insert(0, sys.argv[1]); import gnn_cfg as C
-print(*sorted(set(C._years(sys.argv[2]) + C._years(sys.argv[3]) + [C.VAL_YEAR, C.TEST_YEAR])))" \
-            "$HERE" "$NC_FIT_YEARS" "$NC_CLIM_YEARS")
+print(*sorted(set(C._years(sys.argv[2]) + C._years(sys.argv[3]) + [C.VAL_YEAR, C.TEST_YEAR]
+                 + [int(y) for y in sys.argv[4:]])))" "$HERE" "$NC_FIT_YEARS" "$NC_CLIM_YEARS" $EXTRA_YEARS)
         NC6H=${NC6H:-$(dirname "$NC_DATA")/era5_5p625_6h}
         MISS=""; for y in $NY; do [ -d "$NC_DATA/$y" ] || MISS="$MISS $y"; done
         if [ -n "$MISS" ]; then
@@ -228,6 +254,11 @@ print(*sorted(set(C._years(sys.argv[2]) + C._years(sys.argv[3]) + [C.VAL_YEAR, C
         step nc2 "$KG/nc2_$GNN_TEST_YEAR.npy" $N fore $NA --spec core --name nc2 $LIM
         step nc6 "$KG/nc6_$GNN_TEST_YEAR.npy" $N fore $NA --spec "@$KG/ncore/spec_v6.txt" --ensemble --name nc6 \
             $LIM
+        for y in $EXTRA_YEARS; do
+            step "nc2_$y" "$KG/nc2_$y.npy" $N fore $NA --spec core --name nc2 --years "$y" $LIM
+            step "nc6_$y" "$KG/nc6_$y.npy" $N fore $NA --spec "@$KG/ncore/spec_v6.txt" --ensemble --name nc6 \
+                --years "$y" $LIM
+        done
     fi
 fi
 
@@ -238,13 +269,23 @@ if has kg; then
     for W in $WIDTHS; do WS="$WS m$W=$KGP/w$W/m7_16"; done
     WS="$WS $NCW"
     NAMES=$(for w in $WS; do echo "${w%%=*}"; done | tr '\n' ' ')
-    step kg_fit   "$KG/kgp.pt"                    $G fit --name kgp --worlds $WS --threads "$TH"
+    if [ -e "$KG/kgp.pt" ] && [ "${DRYRUN:-0}" != 1 ]; then  # a graph fitted on other years is refitted only on purpose
+        FY=$($PY -c "import sys, torch; k = torch.load(sys.argv[1], weights_only=False)
+print(*k.get('fit_years', [k['fit_year']]))" "$KG/kgp.pt")
+        if [ "$FY" != "$(echo $KG_FIT_YEARS)" ]; then
+            echo "[kg+] $KG/kgp.pt was fitted on $FY, KG_FIT_YEARS is $(echo $KG_FIT_YEARS): to refit, move"
+            echo "      $KG/kgp* $KG/score_kgp* $KG/kg_sets* into another folder and run again"; exit 1
+        fi
+    fi
+    step kg_fit   "$KG/kgp.pt"                    $G fit --name kgp --worlds $WS --fit-years $KG_FIT_YEARS \
+        --threads "$TH"
     step kg_apply "$KG/kgp_$GNN_TEST_YEAR.npy"     $G apply --name kgp --threads "$TH"
     step kg_score "$KG/score_kgp.json"            $G score --name score_kgp --worlds kgp=$KG/kgp $WS \
         --pairs kgp:m$WM kgp:d3m --threads "$TH"
     LOO=$(for n in $NAMES; do echo "$NAMES" | tr ' ' '\n' | grep -vx "$n" | grep . | paste -sd+; done | tr '\n' ' ')
     ALL=$(echo "$NAMES" | tr ' ' '\n' | grep . | paste -sd+)
-    step kg_sets "$KG/kg_sets.json" $G sets --name kg_sets --worlds $WS --sets "$ALL" $LOO --threads "$TH"
+    step kg_sets "$KG/kg_sets.json" $G sets --name kg_sets --worlds $WS --sets "$ALL" $LOO --fit-years $KG_FIT_YEARS \
+        --threads "$TH"
     [ "${DRYRUN:-0}" = 1 ] || { cat "$KG/kg_score.log" | grep -v '^{' | tail -n 30; cat "$KG/kg_sets.log" | tail -n 20; }
 fi
 # 7. (opt-in: STEPS="... tfb") the transformer blender on top of the Kalman graph (gnn_tfb.py): per-forecast Gram
