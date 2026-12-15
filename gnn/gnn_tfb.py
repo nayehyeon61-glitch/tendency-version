@@ -350,7 +350,8 @@ def cmd_fit(a):
     nparam = sum(p.numel() for p in ms[0].parameters())
     torch.save(dict(states=[m.state_dict() for m in ms], cfg=cfg, K=K, J=J, Z=G["E"].shape[3], C=G["E"].shape[2],
                     S0=S0, names=list(G["names"]), channels=list(G["channels"]), edges=list(G["edges"]),
-                    vnet=int(G["vnet"]), ridge=a.ridge, fit_years=G["years"], nparam=nparam),
+                    vnet=int(G["vnet"]), ridge=a.ridge, fit_years=G["years"],
+                    worlds=dict(str(w).split("=", 1) for w in G["worlds"]), nparam=nparam),
                os.path.join(C.OUT, f"{a.name or 'tfb'}.pt"))
     print(json.dumps(dict(saved=f"{a.name or 'tfb'}.pt", nparam=nparam, members=len(ms))), flush=True)
 
@@ -366,12 +367,19 @@ def load_tfb(path):
     return d, ms
 
 
+def check(G, d):
+    """The grams must hold the checkpoint's worlds and channels in its order (the weights are positional)."""
+    assert list(G["names"]) == list(d["names"]), (G["names"], d["names"])
+    assert [int(c) for c in G["channels"]] == [int(c) for c in d["channels"]], (G["channels"], d["channels"])
+    assert int(G["vnet"]) == d["vnet"] and list(G["edges"]) == list(d["edges"]), "grams of other bands / zones"
+
+
 def cmd_test(a):
     """On the test year's grams: KG vs TFB, RMSE per lead, paired bootstrap of the per-forecast MSE."""
     torch.set_num_threads(a.threads)
     d, ms = load_tfb(os.path.join(C.OUT, f"{a.name or 'tfb'}.pt"))
     G = load_grams(a.year or C.TEST_YEAR)
-    assert list(G["names"]) == d["names"], (G["names"], d["names"])
+    check(G, d)
     idx = np.arange(len(G["ics"]))
     Wt, se, se0 = eval_models(G, ms, d["S0"], idx)
     std = G["std"]
@@ -400,10 +408,7 @@ def cmd_apply(a):
     torch.set_num_threads(a.threads)
     d, ms = load_tfb(os.path.join(C.OUT, f"{a.name or 'tfb'}.pt"))
     ctx = KG.Ctx()
-    worlds = dict(w.split("=", 1) for w in a.worlds) if a.worlds else None
-    if worlds is None:
-        g = np.load(os.path.join(C.OUT, f"grams_{C.VAL_YEAR}.npz"))
-        worlds = dict(str(w).split("=", 1) for w in g["worlds"])
+    worlds = dict(w.split("=", 1) for w in a.worlds) if a.worlds else d["worlds"]
     # the other channels: the KG of gnn_kg.py (fitted on GNN_VAL_YEAR)
     kg = KG.fit(ctx, worlds, C.VAL_YEAR, list(range(len(NAMES))), d["ridge"], d["vnet"], a.chunk, log=False) \
         if a.all_channels else None
@@ -411,6 +416,7 @@ def cmd_apply(a):
     zr = torch.tensor(zone_of(ctx.lat, d["edges"]))
     for y in a.years or [C.TEST_YEAR]:
         G = load_grams(y)
+        check(G, d)
         idx = np.arange(len(G["ics"]))
         Wt, _, _ = eval_models(G, ms, d["S0"], idx)              # (N, L, C, Z, J, K)
         W = KG.Worlds(ctx, worlds, y)
