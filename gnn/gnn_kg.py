@@ -8,7 +8,8 @@ in its arithmetic so that the + version does not depend on a moving N-core check
 
     every world's field is split into the levels of the V (WorldLevels: the grid's detail, then the spherical-
     harmonic truncations T = (2H - 1)//3 >> j, j = 1..vnet; 32 rows: T 10/5/2, 121 rows: 40/20/10), and per lead d,
-    level j, channel c the weights over the worlds are the ridged BLUE of their error covariance on the fit year,
+    level j, channel c the weights over the worlds are the ridged BLUE of their error covariance on the fit years
+    (default the validation year; --fit-years: the covariance of all those years' forecasts together),
         s = (P + r I)^-1 1, clipped at 0, normalized to sum 1,   r = ridge x mean(diag P)
     blend = sum_j sum_k s[d, j, c, k] x level j of world k.
 
@@ -16,6 +17,7 @@ The weights are invariant to a channel's scale, so the fit runs on z-scores, cha
 at a time: at 1.5 deg a year of one world is 4.6 GB in float16).
 
     python gnn_kg.py fit   --name kgp --worlds d3m d3B m192 m384=/path/w384/m7_16 nc2 nc6   # fit on GNN_VAL_YEAR
+    python gnn_kg.py fit   --name kgp --worlds ... --fit-years 2012 2013 2014 2015 2016    # or on several years
     python gnn_kg.py apply --name kgp                                                     # GNN_OUT/kgp_<test>.npy
     python gnn_kg.py score --name score_kgp --worlds kgp m384 d3m ... --pairs kgp:m384     # tables, bootstrap
     python gnn_kg.py sets  --worlds d3m d3B m192 m384 nc2 nc6 --sets d3m+d3B+m384 m192+m384 --channels z500 t850
@@ -202,19 +204,23 @@ def chunks(cs, n):
 
 
 # ------------------------------------------------------------------------------------------------------- fit / apply
-def fit(ctx, worlds, year, cs_all, ridge, vnet, chunk, log=True):
-    W = Worlds(ctx, worlds, year)
-    names = W.names + ["clim"]
+def fit(ctx, worlds, years, cs_all, ridge, vnet, chunk, log=True):
+    """BLUE weights from the error covariance of the fit years: each year's covariance (a mean over its ICs) weighted
+    by its number of ICs, i.e. the covariance of all the years' forecasts together, one year in memory at a time."""
+    years = [years] if np.isscalar(years) else list(years)
+    Ws = [Worlds(ctx, worlds, y) for y in years]
+    n = [len(W.ics) for W in Ws]
+    names = Ws[0].names + ["clim"]
     lev, w = WorldLevels(ctx.lat, vnet), area_w(ctx.lat)
     S = torch.zeros(L, vnet + 1, len(NAMES), len(names))
     t0 = time.time()
     for cs in chunks(cs_all, chunk):
-        P = error_covariance([W.world(n, cs) for n in names], W.truth(cs), lev, w)
-        S[:, :, cs] = blue_weights(P, ridge)
+        P = sum(k * error_covariance([W.world(m, cs) for m in names], W.truth(cs), lev, w) for W, k in zip(Ws, n))
+        S[:, :, cs] = blue_weights(P / sum(n), ridge)
         if log:
-            print(json.dumps(dict(fit=[NAMES[c] for c in cs], ics=len(W.ics), sec=round(time.time() - t0))), flush=True)
-    return dict(S=S, names=names, worlds=dict(worlds), lat=ctx.lat, vnet=vnet, ridge=ridge, fit_year=year,
-                channels=cs_all, fit_ics=len(W.ics))
+            print(json.dumps(dict(fit=[NAMES[c] for c in cs], ics=sum(n), sec=round(time.time() - t0))), flush=True)
+    return dict(S=S, names=names, worlds=dict(worlds), lat=ctx.lat, vnet=vnet, ridge=ridge, fit_year=years[-1],
+                fit_years=years, channels=cs_all, fit_ics=sum(n))
 
 
 def apply(ctx, kg, year, cs_all, chunk):
@@ -238,7 +244,8 @@ def apply(ctx, kg, year, cs_all, chunk):
 def cmd_fit(a):
     torch.set_num_threads(a.threads)
     ctx = Ctx()
-    kg = fit(ctx, parse_worlds(a.worlds), a.year or C.VAL_YEAR, channel_list(a.channels), a.ridge, a.vnet, a.chunk)
+    kg = fit(ctx, parse_worlds(a.worlds), a.fit_years or [a.year or C.VAL_YEAR], channel_list(a.channels), a.ridge,
+             a.vnet, a.chunk)
     torch.save(kg, os.path.join(C.OUT, f"{a.name}.pt"))
     wd = {n: round(float(kg["S"][9, :, NAMES.index("z500"), k].mean()), 3) for k, n in enumerate(kg["names"])}
     print(json.dumps(dict(saved=os.path.join(C.OUT, f"{a.name}.pt"), z500_day10_weights=wd)), flush=True)
@@ -330,7 +337,7 @@ def cmd_score(a):
 
 def cmd_sets(a):
     """Quick comparisons: the Kalman graph of several subsets of the worlds on a few channels (fit on the validation
-    year, scored on the test year), z500 RMSE at 1/3/5/7/10 days and ACC at day 10."""
+    year or --fit-years, scored on the test year), z500 RMSE at 1/3/5/7/10 days and ACC at day 10."""
     torch.set_num_threads(a.threads)
     ctx = Ctx()
     allw = parse_worlds(a.worlds)
@@ -339,7 +346,7 @@ def cmd_sets(a):
     out = {}
     for s in a.sets:
         ws = {n: allw[n] for n in s.split("+")}
-        kg = fit(ctx, ws, C.VAL_YEAR, cs, a.ridge, a.vnet, a.chunk, log=False)
+        kg = fit(ctx, ws, a.fit_years or [C.VAL_YEAR], cs, a.ridge, a.vnet, a.chunk, log=False)
         f, ics = apply(ctx, kg, C.TEST_YEAR, cs, a.chunk)
         W = Worlds(ctx, ws, C.TEST_YEAR)
         t, cl = W.truth([z])[:, :, 0], W.world("clim", [z])[:, :, 0]
@@ -367,6 +374,8 @@ def main():
         q.add_argument("--chunk", type=int, default=4, help="channels at a time")
         q.add_argument("--year", type=int, default=0)
         q.add_argument("--years", type=int, nargs="+", default=[])
+        q.add_argument("--fit-years", type=int, nargs="+", default=[],
+                       help="fit / sets: the years the weights are fitted on (default --year or GNN_VAL_YEAR)")
         q.add_argument("--pairs", nargs="+", default=[])
         q.add_argument("--sets", nargs="+", default=[])
         q.add_argument("--threads", type=int, default=4)
