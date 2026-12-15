@@ -247,4 +247,27 @@ if has kg; then
     step kg_sets "$KG/kg_sets.json" $G sets --name kg_sets --worlds $WS --sets "$ALL" $LOO --threads "$TH"
     [ "${DRYRUN:-0}" = 1 ] || { cat "$KG/kg_score.log" | grep -v '^{' | tail -n 30; cat "$KG/kg_sets.log" | tail -n 20; }
 fi
+# 7. (opt-in: STEPS="... tfb") the transformer blender on top of the Kalman graph (gnn_tfb.py): per-forecast Gram
+#    matrices of the same worlds, CV of a small grid on the fit years, fit, test vs the KG, fields tfb_<test>.npy.
+#    TFB_FIT_YEARS: the years the blender is fitted on (default GNN_VAL_YEAR); each needs every world's forecasts
+#    (<world>_<year>.npy), e.g. 2012-2016 when the worlds were also run on 2012-2015 (outside 1980-2011).
+if has tfb; then
+    O=$KG; export GNN_OUT=$KG
+    WS="d3m=$KGP/w$WM/d3m d3B=$KGP/w$WM/d3B"
+    for W in $WIDTHS; do WS="$WS m$W=$KGP/w$W/m7_16"; done
+    WS="$WS $NCW"
+    TFY=${TFB_FIT_YEARS:-$GNN_VAL_YEAR}; TFC=${TFB_CHANNELS:-"z500 t850"}
+    T="$PY $HERE/gnn_tfb.py"
+    for y in $TFY $GNN_TEST_YEAR; do
+        step "tfb_grams_$y" "$KG/grams_$y.npz" $T grams --worlds $WS --years "$y" --channels $TFC --threads "$TH"
+    done
+    step tfb_cv   "$KG/tfb_cv.json" $T cv --fit-years $TFY --grid ${TFB_GRID:-lam=0.01,0.1 steps=200,600} --seeds 2 \
+        --threads "$TH"
+    # the CV's pick (lowest z500 day-10 RMSE) is the fit's config
+    PICK=""; [ "${DRYRUN:-0}" = 1 ] || PICK=$($PY -c "import json, sys; r = min(json.load(open(sys.argv[1]))['runs'], key=lambda r: r['rmse'][-1][0])['cfg']
+print(f\"--d {r['d']} --layers {r['layers']} --lam {r['lam']} --steps {r['steps']}\")" "$KG/tfb_cv.json")
+    step tfb_fit  "$KG/tfb.pt" $T fit --fit-years $TFY $PICK --seeds 4 --threads "$TH"
+    step tfb_test "$KG/tfb_test_$GNN_TEST_YEAR.json" $T test --threads "$TH"
+    step tfb_apply "$KG/tfb_$GNN_TEST_YEAR.npy" $T apply --years "$GNN_TEST_YEAR" --all-channels --threads "$TH"
+fi
 echo "[kg+] done $(date '+%m-%d %H:%M'): the final forecast $KG/kgp_$GNN_TEST_YEAR.npy, scores $KG/score_kgp.json"
