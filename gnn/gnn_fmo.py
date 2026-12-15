@@ -45,7 +45,14 @@ from pgcfm.kai_tend import TISR  # noqa: E402
 
 L = FMS.L
 
-NB, BUF = 8, 12  # cross-validation blocks of the validation year, days excluded around a held-out block
+NB = 8  # cross-validation blocks of the validation year
+BUF = int(os.environ.get("GNN_FM_BUF", 12))  # days excluded around a held-out block / valid day (smoke runs on
+# a few-week year set it lower: with 12 no day of a 24-day year is eligible)
+
+
+def eligible(d, n, w):
+    """Whether a day k in [d-w, d+w] (clipped to 1..n-2) with |k-d| > BUF exists: else the sampler would loop forever."""
+    return max(1, d - w) < d - BUF or min(n - 2, d + w) > d + BUF
 
 
 def block_of(day, n):
@@ -240,6 +247,8 @@ class LibVal:
         if self.year == C.VAL_YEAR and self.w <= BUF:
             raise ValueError(f"--window {self.w} <= BUF {BUF}: no residual day of {C.VAL_YEAR} is eligible")
         for d in np.asarray(day):
+            if self.year == C.VAL_YEAR and not eligible(int(d), n, self.w):
+                raise ValueError(f"day {d} of {n}: no residual day within {self.w} days and > BUF {BUF} away")
             while True:
                 k = int(np.clip(d + self.rng.integers(-self.w, self.w + 1), 1, n - 2))
                 if self.year != C.VAL_YEAR or abs(k - d) > BUF:
