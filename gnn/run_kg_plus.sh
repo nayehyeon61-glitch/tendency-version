@@ -290,14 +290,14 @@ print(*k.get('fit_years', [k['fit_year']]))" "$KG/kgp.pt")
 fi
 # 7. (opt-in: STEPS="... tfb") the transformer blender on top of the Kalman graph (gnn_tfb.py): per-forecast Gram
 #    matrices of the same worlds, CV of a small grid on the fit years, fit, test vs the KG, fields tfb_<test>.npy.
-#    TFB_FIT_YEARS: the years the blender is fitted on (default GNN_VAL_YEAR); each needs every world's forecasts
+#    TFB_FIT_YEARS: the years the blender is fitted on (default EXTRA_YEARS + GNN_VAL_YEAR); each needs every world's forecasts
 #    (<world>_<year>.npy), e.g. 2012-2016 when the worlds were also run on 2012-2015 (outside 1980-2011).
 if has tfb; then
     O=$KG; export GNN_OUT=$KG
     WS="d3m=$KGP/w$WM/d3m d3B=$KGP/w$WM/d3B"
     for W in $WIDTHS; do WS="$WS m$W=$KGP/w$W/m7_16"; done
     WS="$WS $NCW"
-    TFY=${TFB_FIT_YEARS:-$GNN_VAL_YEAR}; TFC=${TFB_CHANNELS:-"z500 t850"}
+    TFY=${TFB_FIT_YEARS:-"${EXTRA_YEARS:-} $GNN_VAL_YEAR"}; TFC=${TFB_CHANNELS:-"z500 t850"}
     T="$PY $HERE/gnn_tfb.py"
     for y in $TFY $GNN_TEST_YEAR; do
         step "tfb_grams_$y" "$KG/grams_$y.npz" $T grams --worlds $WS --years "$y" --channels $TFC --threads "$TH"

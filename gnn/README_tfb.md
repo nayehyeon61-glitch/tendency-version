@@ -41,7 +41,7 @@ limit as the 12-12 blend ladder: the blend's data, not its form, is the bottlene
 
 ## In the + version (run_kg_plus.sh, step `tfb`, opt-in)
 
-    STEPS="tfb" TFB_FIT_YEARS="2012 2013 2014 2015 2016" ... bash gnn/run_kg_plus.sh
+    EXTRA_YEARS="2012 2013 2014 2015" STEPS="... kg tfb" ... bash gnn/run_kg_plus.sh   # TFB_FIT_YEARS defaults to EXTRA_YEARS + 2016
 
 It needs every world's forecasts for each fit year. With training 1980-2011, the worlds can be run on 2012-2016
 (none of it is trained on): 5 x ~120 = ~600 fit forecasts at the 3-day IC stride (or ~1,800 daily), which is the
