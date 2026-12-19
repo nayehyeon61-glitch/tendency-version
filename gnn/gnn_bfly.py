@@ -59,7 +59,7 @@ from pgcfm import contract  # noqa: E402
 
 CH = contract.CHANNEL_INDEX
 U300, V300, Z500, T850 = CH["u300"], CH["v300"], CH["z500"], CH["t850"]
-GROUPS = [(0, 0), (1, 3), (4, 8), (9, 16), (17, 64)]
+GROUPS = [(0, 0), (1, 3), (4, 8), (9, 16), (17, 32), (33, 10 ** 6)]  # the last group runs to the Nyquist k
 
 
 def load_model(S, tag):
@@ -74,24 +74,28 @@ class Diag:
     """Differences of two sets of fields in physical units -> the benchmark's diagnostics per lead."""
 
     def __init__(self, S):
-        self.std = torch.as_tensor(S.std + R.EPS, dtype=torch.float32)
-        self.mean = torch.as_tensor(S.mean, dtype=torch.float32)
+        dev = gt.DEV  # the forecasts' device (GNN_DEVICE)
+        self.std = torch.as_tensor(S.std + R.EPS, dtype=torch.float32, device=dev)
+        self.mean = torch.as_tensor(S.mean, dtype=torch.float32, device=dev)
         w = np.cos(np.deg2rad(S.lat))
-        self.w = torch.as_tensor(w / w.mean(), dtype=torch.float32)[:, None]
-        self.nh = torch.as_tensor(S.lat >= 20)
+        self.w = torch.as_tensor(w / w.mean(), dtype=torch.float32, device=dev)[:, None]
+        self.nh = torch.as_tensor(S.lat >= 20, device=dev)
         nk = len(S.lon) // 2 + 1
         self.groups = [(a, min(b, nk - 1)) for a, b in GROUPS if a <= nk - 1]
         mk = torch.full((nk,), 2.0)
         mk[0] = 1.0
         if len(S.lon) % 2 == 0:
             mk[-1] = 1.0
-        self.mk = mk / len(S.lon) ** 2  # Parseval: sum_k mk |F_k|^2 = mean over longitudes of f^2
+        self.mk = (mk / len(S.lon) ** 2).to(dev)  # Parseval: sum_k mk |F_k|^2 = mean over longitudes of f^2
 
     def phys(self, z, c):
         return z[..., c, :, :] * self.std[c] + self.mean[c]
 
     def __call__(self, za, zb, clim_z500=None):
         """za, zb: (B, T, 67, H, W) z-scores. Returns dict of (B, T) (and (B, T, G) for the spectrum)."""
+        za, zb = za.to(self.w.device).float(), zb.to(self.w.device).float()
+        if clim_z500 is not None:
+            clim_z500 = clim_z500.to(self.w.device)
         out = {}
         du = self.phys(za, U300) - self.phys(zb, U300)
         dv = self.phys(za, V300) - self.phys(zb, V300)

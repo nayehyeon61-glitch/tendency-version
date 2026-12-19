@@ -66,7 +66,8 @@ def one(d, name):
         R["dke"] = {f"{a:g}": dke[kind, a].tolist() for a in als}
         R["growth_factor"] = {f"{a:g}": (dke[kind, a] / dke[kind, a][0]).tolist() for a in als}
         R["rate_per_day"] = {f"{a:g}": growth(dke[kind, a])[0].tolist() for a in als}
-        R["doubling_days_d0_3"] = {f"{a:g}": float(3 * LN2 / np.log(dke[kind, a][3] / dke[kind, a][0]))
+        t3 = min(3, L)
+        R["doubling_days_d0_3"] = {f"{a:g}": float(t3 * LN2 / np.log(dke[kind, a][t3] / dke[kind, a][0]))
                                    for a in als}
         R["sat_fraction"] = {f"{a:g}": (dke[kind, a] / sat["dke"]).tolist() for a in als}
         R["butterfly_index"] = butterfly_index(dke[kind, als[0]], dke[kind, als[-1]]).tolist()
@@ -169,24 +170,27 @@ def main():
         json.dump({r["name"]: r for r, *_ in all_}, f, indent=1)
     figures(all_, out)
     for r, *_ in all_:
+        T = sorted({min(t, r["leads"]) for t in (1, 3, 5, 10)})
+        T0 = sorted({min(t, r["leads"]) for t in (0, 3, 10)})
         print(f"== {r['name']} ({r['tag']}, {r['ics']} ICs), noise floor DKE {r['noise_floor_dke_max']}")
         for kind in ("full", "small"):
             if kind not in r:
                 continue
             R = r[kind]
-            print(f"  {kind}: BI d1/d3/d5/d10 = " + " / ".join(f"{R['butterfly_index'][t]:.3f}" for t in (1, 3, 5, 10)),
+            print(f"  {kind}: BI {'/'.join(f'd{t}' for t in T)} = " + " / ".join(f"{R['butterfly_index'][t]:.3f}" for t in T),
                   f"| early-rate ratio small/big {R['early_rate_ratio_small_vs_big']:.2f}")
             for al in R["alphas"]:
                 g = R["growth_factor"][f"{al:g}"]
-                print(f"    a={al:g}: growth x{g[1]:.2f} d1, x{g[3]:.1f} d3, x{g[10]:.1f} d10; doubling d0-3 "
-                      f"{R['doubling_days_d0_3'][f'{al:g}']:.2f} d; sat frac d10 {R['sat_fraction'][f'{al:g}'][10]:.3g};"
-                      f" k0-3 share d0/d3/d10 " + "/".join(f"{R['large_scale_share_k0_3'][f'{al:g}'][t]:.2f}"
-                                                        for t in (0, 3, 10)))
+                print(f"    a={al:g}: growth " + ", ".join(f"x{g[t]:.2f} d{t}" for t in T) + "; doubling d0-3 "
+                      f"{R['doubling_days_d0_3'][f'{al:g}']:.2f} d; sat frac d{T[-1]} "
+                      f"{R['sat_fraction'][f'{al:g}'][T[-1]]:.3g};"
+                      f" k0-3 share {'/'.join(f'd{t}' for t in T0)} " + "/".join(f"{R['large_scale_share_k0_3'][f'{al:g}'][t]:.2f}"
+                                                        for t in T0))
         if "analog" in r:
             A = r["analog"]
             g = A.get("growth_ratio_mod_over_nat_var_z500_nh")
             print(f"  analog ({A['n']} ICs, initial z500 rms {A['init_rms_z500']:.0f} m2/s2): model/nature growth "
-                  "z500 NH d1/d3/d5/d10 = " + ("/".join(f"{g[t]:.2f}" for t in (1, 3, 5, 10)) if g else "-"))
+                  f"z500 NH {'/'.join(f'd{t}' for t in T)} = " + ("/".join(f"{g[t]:.2f}" for t in T) if g else "-"))
 
 
 if __name__ == "__main__":
